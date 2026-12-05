@@ -1,4 +1,33 @@
-# esphome-zero_cross_switch
+<h1 align="center">zero_cross_switch</h1>
+
+<p align="center">
+  Relays that switch at the zero crossing of the mains voltage: less inrush current, less arcing, longer relay life.<br>
+  An ESPHome external component, like the stock Shelly firmware does it.
+</p>
+
+<p align="center">
+  <img alt="ESPHome" src="https://img.shields.io/badge/ESPHome-external%20component-0969da">
+  <img alt="ESP-IDF" src="https://img.shields.io/badge/ESP--IDF-5.x-555">
+  <img alt="Status" src="https://img.shields.io/badge/status-experimental-d29922">
+  <img alt="Tested" src="https://img.shields.io/badge/tested-Shelly%20Plug%20M%20Gen3-1a7f37">
+</p>
+
+<p align="center"><img src="docs/zero-cross-timing.svg" alt="A zero-cross edge starts a delay, the relay is driven, and the contacts move at the next zero crossing" width="640"></p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#limits">Limits</a> ·
+  <a href="TESTING.md">Test plan</a>
+</p>
+
+| Measured on a Plug M Gen3 | |
+|---|---|
+| Mains frequency | 50.00-50.02 Hz |
+| Switches synchronised | 6 of 6 |
+| Delays (on / off) | 3505 us / 2198-2208 us (3500 / 2200 expected) |
+| No usable signal | switches immediately, like a plain `gpio` switch |
 
 An ESPHome external component (platform `zero_cross_switch`) for relays that should move their contacts at a zero crossing of the mains voltage, like the stock Shelly firmware does.
 
