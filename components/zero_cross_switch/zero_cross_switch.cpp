@@ -60,7 +60,12 @@ void ZeroCrossSwitch::setup() {
 
   // Restore the relay like ESPHome's gpio switch does (restore_mode). No zero-cross lock exists yet, so this switches at once.
   const bool initial_state = this->get_initial_state_with_restore_mode().value_or(false);
-  if (initial_state) {
+  if (initial_state && this->relay_pin_ != nullptr && this->restore_sync_timeout_ms_ > 0) {
+    // restore_sync_timeout: keep the relay off and switch it on at a zero crossing once the signal is locked (see loop()).
+    this->restore_pending_ = true;
+    this->restore_start_ms_ = millis();
+    this->publish_state(false);
+  } else if (initial_state) {
     this->turn_on();
   } else {
     this->turn_off();
@@ -137,6 +142,7 @@ bool ZeroCrossSwitch::timer_isr_(gptimer_handle_t timer, const gptimer_alarm_eve
 }
 
 void ZeroCrossSwitch::write_state(bool state) {
+  this->restore_pending_ = false;  // any command replaces a pending restore
   if (this->relay_pin_ == nullptr) {  // monitor mode: the switch entity does nothing
     this->publish_state(state);
     return;
@@ -170,6 +176,18 @@ void ZeroCrossSwitch::loop() {
     this->chip_->service(ms);
   const ZxEstimator est = this->snapshot_();
   const uint32_t t_us = now_us();
+  if (this->restore_pending_) {
+    const bool locked_now = est.locked(t_us);
+    if (locked_now || static_cast<int32_t>(ms - this->restore_start_ms_) >= static_cast<int32_t>(this->restore_sync_timeout_ms_)) {
+      if (locked_now) {
+        ESP_LOGI(TAG, "Restoring the relay state ON at a zero crossing");
+      } else {
+        ESP_LOGW(TAG, "No zero-cross lock within %u ms: restoring the relay state ON immediately",
+                 (unsigned) this->restore_sync_timeout_ms_);
+      }
+      this->write_state(true);  // clears restore_pending_
+    }
+  }
   if (est.locked(t_us)) {
     if (!this->was_locked_) {
       ESP_LOGI(TAG, "Zero-cross signal locked: %.2f Hz, edge asymmetry %u us", (double) (est.frequency_mhz() / 1000.0f),
@@ -247,6 +265,8 @@ void ZeroCrossSwitch::dump_config() {
   } else {
     ESP_LOGCONFIG(TAG, "  Chip: none (zero-cross signal is provided by the hardware)");
   }
+  if (this->relay_pin_ != nullptr && this->restore_sync_timeout_ms_ > 0)
+    ESP_LOGCONFIG(TAG, "  Restore ON waits up to %u ms for the zero-cross lock", (unsigned) this->restore_sync_timeout_ms_);
   if (this->relay_pin_ != nullptr)
     ESP_LOGCONFIG(TAG, "  Hardware timer: %s", this->timer_ok_ ? "ok" : "NOT available (immediate switching)");
   LOG_SENSOR("  ", "Frequency", this->frequency_sensor_);

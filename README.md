@@ -67,6 +67,7 @@ Common to all chip types:
 | `min_frequency` / `max_frequency` | 45 / 65 | Accepted mains frequency in Hz (stock window) |
 | `edges_needed` | 8 | Clean edges in a row before the signal counts as locked |
 | `isr_offset_us` | 0 | Fine correction added to the delay, -2000..2000 (needs a scope to tune). A correction that would reach the edge itself moves the switch one half period later instead |
+| `restore_sync_timeout` | `0s` | Only matters for `restore_mode` states that restore ON. `0s`: switch on at boot at once. A time (max 60 s): keep the relay off until the zero-cross signal is locked and switch on at a zero crossing; without a lock after that time it switches on at once. With `chip_type: bl0942` the signal appears about 3.2 s after boot, so use more than that (for example `6s`). The state is published as OFF until then |
 | `frequency` | none | Optional sensor with the measured mains frequency |
 
 ### `chip_type: none`

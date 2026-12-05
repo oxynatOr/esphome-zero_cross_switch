@@ -32,6 +32,7 @@ CONF_ZX_EDGES_PER_PERIOD = "zx_edges_per_period"
 CONF_MAX_ASYMMETRY_US = "max_asymmetry_us"
 CONF_ISR_OFFSET_US = "isr_offset_us"
 CONF_FREQUENCY = "frequency"
+CONF_RESTORE_SYNC_TIMEOUT = "restore_sync_timeout"
 
 CHIP_NONE = "none"
 CHIP_BL0942 = "bl0942"
@@ -75,6 +76,12 @@ BASE_SCHEMA = (
             cv.Optional(CONF_MAX_FREQUENCY, default=65.0): cv.float_range(min=10.0, max=100.0),
             cv.Optional(CONF_EDGES_NEEDED, default=8): cv.int_range(min=3, max=100),
             cv.Optional(CONF_ISR_OFFSET_US, default=0): cv.int_range(min=-2000, max=2000),
+            # restore_mode ON: 0s switches at boot at once. A time keeps the relay off until the zero-cross signal is locked
+            # (then it switches at a zero crossing) and switches at once if there is no lock within that time. With
+            # chip_type: bl0942 the signal appears about 3.2 s after boot, so use more than that (e.g. 6s).
+            cv.Optional(CONF_RESTORE_SYNC_TIMEOUT, default="0s"): cv.All(
+                cv.positive_time_period_milliseconds, cv.Range(max=cv.TimePeriod(seconds=60))
+            ),
             cv.Optional(CONF_FREQUENCY): sensor.sensor_schema(
                 unit_of_measurement=UNIT_HERTZ,
                 accuracy_decimals=2,
@@ -183,6 +190,7 @@ async def to_code(config):
     cg.add(var.set_edges_per_period(config[CONF_ZX_EDGES_PER_PERIOD]))
     cg.add(var.set_max_asymmetry_us(config[CONF_MAX_ASYMMETRY_US]))
     cg.add(var.set_isr_offset_us(config[CONF_ISR_OFFSET_US]))
+    cg.add(var.set_restore_sync_timeout_ms(config[CONF_RESTORE_SYNC_TIMEOUT]))
 
     if config.get(CONF_CHIP_TYPE, CHIP_NONE) == CHIP_BL0942:
         # The chip files are compiled only with this define (they need the uart component, which is part of the config here).
