@@ -36,6 +36,7 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
   void set_edges_per_period(uint8_t n) { edges_per_period_ = n; }
   void set_max_asymmetry_us(uint32_t us) { max_asymmetry_us_ = us; }
   void set_isr_offset_us(int32_t us) { isr_offset_us_ = us; }
+  void set_restore_sync_timeout_ms(uint32_t ms) { restore_sync_timeout_ms_ = ms; }
   void set_frequency_sensor(sensor::Sensor *s) { frequency_sensor_ = s; }
   void set_chip(ZxChip *chip) { chip_ = chip; }
 
@@ -68,7 +69,10 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
   bool relay_inverted_{false};
 
   ZxEstimator *estimator_{nullptr};
-  bool booted_{false};      // setup() finished (the restore switch at boot is not counted as an unsynchronised switch)
+  uint32_t restore_sync_timeout_ms_{0};  // 0 = restore ON at once; else wait this long for a lock
+  bool restore_pending_{false};          // main task: an ON state to restore waits for the zero-cross lock
+  uint32_t restore_start_ms_{0};
+  bool booted_{false};     // setup() finished (the restore switch at boot is not counted as an unsynchronised switch)
   bool was_locked_{false}; // main task: a lock existed and its loss has not been reported to the chip yet
   bool asym_reported_{false};  // main task: the asymmetry warning was logged for the current episode
 
