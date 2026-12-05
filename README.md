@@ -93,7 +93,7 @@ Leave out `relay_pin` and the component only follows the zero-cross signal: it s
 - The estimator refuses to lock on a signal with the wrong spacing, so a wrong `zx_edge` ends in plain switching, not in wrong timing.
 - Do not use a `pulse_counter` on the zero-cross pin at the same time.
 - ESP32 with ESP-IDF only (uses the `gptimer` driver); `esphome config` refuses other frameworks.
-- The relay is switched once at boot according to `restore_mode` (always immediately, there is no zero-cross lock yet).
+- `restore_mode` is honored. An ON state is restored at boot immediately by default; with `restore_sync_timeout` it waits for the zero-cross lock and switches at a zero crossing (switching immediately after the timeout).
 - A single spurious edge while locked is ignored (it does not drop the lock). A signal that disappears sets the `frequency` sensor to unknown.
 - A new request replaces a switch that is already armed (the newest command wins).
 - Not done: the stock firmware disables its synchroniser during OTA. Here a request that waits for its edge during an OTA/flash write can be mistimed; the ESPHome API for an OTA state hook differs between versions.
