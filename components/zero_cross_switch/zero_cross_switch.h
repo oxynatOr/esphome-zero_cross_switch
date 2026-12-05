@@ -42,6 +42,7 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
  protected:
   void write_state(bool state) override;
 
+  ZxEstimator snapshot_() const;                        // main task: consistent copy of the ISR-updated estimator
   void apply_now_(bool state);                          // main task: switch immediately
   void IRAM_ATTR drive_relay_isr_(bool state);          // ISR: switch immediately
   static void IRAM_ATTR zx_isr_(ZeroCrossSwitch *self);  // zero-cross edge (typed argument: ESPHome's attach_interrupt template needs it)
@@ -67,7 +68,8 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
   bool relay_inverted_{false};
 
   ZxEstimator *estimator_{nullptr};
-  bool was_locked_{false};  // main task: a lock existed and its loss has not been reported to the chip yet
+  bool booted_{false};      // setup() finished (the restore switch at boot is not counted as an unsynchronised switch)
+  bool was_locked_{false}; // main task: a lock existed and its loss has not been reported to the chip yet
   bool asym_reported_{false};  // main task: the asymmetry warning was logged for the current episode
 
   // Shared between main task and ISRs. Single writer per field; see write_state() for the ordering.

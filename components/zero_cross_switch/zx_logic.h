@@ -64,6 +64,11 @@ class ZxEstimator {
   ZERO_CROSS_INLINE constexpr void on_edge(uint32_t now_us) {
     if (have_last_) {
       const uint32_t dt = now_us - last_;  // unsigned: correct across the 32-bit wrap (every ~71 minutes)
+      if (dt < min_hp_ * scale_ && valid_ >= need_) {
+        // Glitch while locked: too close to the last edge to be the next zero crossing. Ignore it and keep the old reference
+        // edge, so the real next edge is measured against it and the lock survives a single spurious pulse.
+        return;
+      }
       if (dt >= min_hp_ * scale_ && dt <= max_hp_ * scale_) {
         const uint32_t sample = dt / scale_;  // half period
         hp_ = valid_ == 0 ? sample : static_cast<uint32_t>((static_cast<uint64_t>(hp_) * 7 + sample) / 8);
@@ -94,10 +99,15 @@ class ZxEstimator {
 
   // True if enough plausible, symmetric edges were seen in a row and the last one is recent.
   ZERO_CROSS_INLINE constexpr bool locked(uint32_t now_us) const {
-    return have_last_ && valid_ >= need_ && (now_us - last_) <= max_age_ && !asymmetric();
+    return have_last_ && valid_ >= need_ && age_us(now_us) <= max_age_ && !asymmetric();
   }
   // True once edges were seen before but the last one is older than max_age (signal gone, as opposed to never seen).
-  ZERO_CROSS_INLINE constexpr bool stale(uint32_t now_us) const { return have_last_ && (now_us - last_) > max_age_; }
+  ZERO_CROSS_INLINE constexpr bool stale(uint32_t now_us) const { return have_last_ && age_us(now_us) > max_age_; }
+  // Time since the last edge. A "now" taken just before an edge interrupt can be older than last_: that is age 0, not ~71 minutes.
+  ZERO_CROSS_INLINE constexpr uint32_t age_us(uint32_t now_us) const {
+    const int32_t d = static_cast<int32_t>(now_us - last_);
+    return d < 0 ? 0 : static_cast<uint32_t>(d);
+  }
   ZERO_CROSS_INLINE constexpr uint32_t half_period_us() const { return hp_; }
   ZERO_CROSS_INLINE constexpr uint8_t valid_edges() const { return valid_; }
   ZERO_CROSS_INLINE constexpr uint32_t last_edge_us() const { return last_; }

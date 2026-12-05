@@ -91,7 +91,13 @@ Leave out `relay_pin` and the component only follows the zero-cross signal: it s
 - With `chip_type: bl0942`, writes share the UART with the `bl0942` sensor. A write that overlaps a poll reply can cost one sample (ESPHome drops frames with a bad checksum); it does not affect switching.
 - The estimator refuses to lock on a signal with the wrong spacing, so a wrong `zx_edge` ends in plain switching, not in wrong timing.
 - Do not use a `pulse_counter` on the zero-cross pin at the same time.
-- ESP32 with ESP-IDF only (uses the `gptimer` driver).
+- ESP32 with ESP-IDF only (uses the `gptimer` driver); `esphome config` refuses other frameworks.
+- The relay is switched once at boot according to `restore_mode` (always immediately, there is no zero-cross lock yet).
+- A single spurious edge while locked is ignored (it does not drop the lock). A signal that disappears sets the `frequency` sensor to unknown.
+- A new request replaces a switch that is already armed (the newest command wins).
+- Not done: the stock firmware disables its synchroniser during OTA. Here a request that waits for its edge during an OTA/flash write can be mistimed; the ESPHome API for an OTA state hook differs between versions.
+- The off switch is timed for the voltage zero crossing, like the on switch. For inductive loads the ideal off point is the current zero crossing; use `isr_offset_us` (one value for both directions) only after measuring.
+- The relay times are fixed. Industrial point-on-wave controllers (e.g. Siemens SIPROTEC 5 PoW, GE RPH3) additionally compensate drift (temperature, coil voltage, idle time) from feedback; this component has no feedback.
 - No guarantee of any kind. Mains voltage is dangerous; do not open the device while it is connected.
 
 ## Adding a chip

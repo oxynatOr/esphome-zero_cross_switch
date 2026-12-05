@@ -1,6 +1,9 @@
 #include "zero_cross_switch.h"
 
+#include <cmath>
+
 #include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
 #include "esp_timer.h"
@@ -55,8 +58,23 @@ void ZeroCrossSwitch::setup() {
   if (this->chip_ != nullptr)
     this->chip_->setup();
 
+  // Restore the relay like ESPHome's gpio switch does (restore_mode). No zero-cross lock exists yet, so this switches at once.
+  const bool initial_state = this->get_initial_state_with_restore_mode().value_or(false);
+  if (initial_state) {
+    this->turn_on();
+  } else {
+    this->turn_off();
+  }
+  this->booted_ = true;
+
   this->zx_pin_->setup();
   this->zx_pin_->attach_interrupt(&ZeroCrossSwitch::zx_isr_, this, this->zx_edge_);
+}
+
+// Consistent copy of the estimator: the zero-cross ISR updates several fields, so the main task must not read them piecemeal.
+ZxEstimator ZeroCrossSwitch::snapshot_() const {
+  InterruptLock lock;
+  return *this->estimator_;
 }
 
 void ZeroCrossSwitch::drive_relay_isr_(bool state) {
@@ -93,6 +111,11 @@ void ZeroCrossSwitch::zx_isr_(ZeroCrossSwitch *self) {
     return;
   }
 
+  // The delay counts from the edge, but the timer starts a few us later: take the time spent here off the delay.
+  const uint32_t spent = now_us() - now;
+  if (delay > spent + 1)
+    delay -= spent;
+
   self->armed_state_ = state;
   self->last_delay_us_ = delay;
   gptimer_stop(self->timer_);
@@ -118,16 +141,25 @@ void ZeroCrossSwitch::write_state(bool state) {
     this->publish_state(state);
     return;
   }
-  if (this->timer_ok_ && this->estimator_ != nullptr && this->estimator_->locked(now_us())) {
-    // Synchronised: hand the request to the next zero-cross edge. Order matters: state first, then the flag.
+  bool locked = false;
+  if (this->timer_ok_ && this->estimator_ != nullptr) {
+    const ZxEstimator snap = this->snapshot_();
+    locked = snap.locked(now_us());
+  }
+  if (locked) {
+    // Synchronised: hand the request to the next zero-cross edge. The newest request wins, so drop a switch that is already
+    // armed (it could otherwise move the relay to the old state first). Order matters: state first, then the flag.
+    gptimer_stop(this->timer_);
     this->request_state_ = state;
     this->request_ms_ = millis();
     this->pending_ = true;
   } else {
     this->pending_ = false;
     this->apply_now_(state);
-    this->unsynced_count_ = this->unsynced_count_ + 1;
-    ESP_LOGD(TAG, "Switched immediately: no usable zero-cross signal");
+    if (this->booted_) {
+      this->unsynced_count_ = this->unsynced_count_ + 1;
+      ESP_LOGD(TAG, "Switched immediately: no usable zero-cross signal");
+    }
   }
   this->publish_state(state);
 }
@@ -136,31 +168,35 @@ void ZeroCrossSwitch::loop() {
   const uint32_t ms = millis();
   if (this->chip_ != nullptr)
     this->chip_->service(ms);
+  const ZxEstimator est = this->snapshot_();
   const uint32_t t_us = now_us();
-  if (this->estimator_->locked(t_us)) {
+  if (est.locked(t_us)) {
     if (!this->was_locked_) {
-      ESP_LOGI(TAG, "Zero-cross signal locked: %.2f Hz, edge asymmetry %u us",
-               (double) (this->estimator_->frequency_mhz() / 1000.0f), (unsigned) this->estimator_->asymmetry_us());
+      ESP_LOGI(TAG, "Zero-cross signal locked: %.2f Hz, edge asymmetry %u us", (double) (est.frequency_mhz() / 1000.0f),
+               (unsigned) est.asymmetry_us());
       if (this->chip_ != nullptr)
         this->chip_->on_signal_restored();
     }
     this->was_locked_ = true;
     this->asym_reported_ = false;
-  } else if (this->estimator_->stale(t_us)) {
+  } else if (est.stale(t_us)) {
     if (this->was_locked_) {
       this->was_locked_ = false;  // report a lost signal once per lock
       ESP_LOGW(TAG, "Zero-cross signal lost");
+      if (this->frequency_sensor_ != nullptr)
+        this->frequency_sensor_->publish_state(NAN);  // do not leave the last value standing
       if (this->chip_ != nullptr)
         this->chip_->on_signal_lost(ms);
     }
-  } else if (this->estimator_->asymmetric() && !this->asym_reported_) {
+  } else if (est.asymmetric() && !this->asym_reported_) {
     ESP_LOGW(TAG,
              "Zero-cross edges are not half a period apart (asymmetry %u us > %u us): not locking. Use zx_edge FALLING "
              "(or RISING) with zx_edges_per_period: 1",
-             (unsigned) this->estimator_->asymmetry_us(), (unsigned) this->max_asymmetry_us_);
+             (unsigned) est.asymmetry_us(), (unsigned) this->max_asymmetry_us_);
     this->asym_reported_ = true;
   }
-  if (this->pending_ && (ms - this->request_ms_) > REQUEST_TIMEOUT_MS) {
+  // Signed difference: a request made after "ms" was read must not look 49 days old.
+  if (this->pending_ && static_cast<int32_t>(ms - this->request_ms_) > static_cast<int32_t>(REQUEST_TIMEOUT_MS)) {
     this->pending_ = false;
     this->apply_now_(this->request_state_);
     this->unsynced_count_ = this->unsynced_count_ + 1;
@@ -170,15 +206,15 @@ void ZeroCrossSwitch::loop() {
   if (ms - this->last_publish_ms_ < DIAG_INTERVAL_MS)
     return;
   this->last_publish_ms_ = ms;
-  if (this->frequency_sensor_ != nullptr && this->estimator_->locked(now_us())) {
-    this->frequency_sensor_->publish_state(this->estimator_->frequency_mhz() / 1000.0f);
+  if (this->frequency_sensor_ != nullptr && est.locked(now_us())) {
+    this->frequency_sensor_->publish_state(est.frequency_mhz() / 1000.0f);
   }
   const uint32_t synced = this->synced_count_;
   const uint32_t unsynced = this->unsynced_count_ + this->isr_unsynced_count_;
   if (synced != this->reported_synced_ || unsynced != this->reported_unsynced_) {
     ESP_LOGI(TAG, "Switches so far: %u synchronised, %u immediate; last delay %u us; zero-cross %s", (unsigned) synced,
              (unsigned) unsynced, (unsigned) this->last_delay_us_,
-             this->estimator_->locked(now_us()) ? "locked" : "NOT locked");
+             est.locked(now_us()) ? "locked" : "NOT locked");
     this->reported_synced_ = synced;
     this->reported_unsynced_ = unsynced;
   }

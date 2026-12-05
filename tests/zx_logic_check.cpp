@@ -71,13 +71,28 @@ constexpr ZxEstimator feed_both_flanks() {
 }
 static_assert(!feed_both_flanks().locked(300000), "pulse flanks are not a zero-cross signal");
 
-// one glitch resets the lock; it is regained after enough good edges
+// a single glitch while locked is ignored: the real next edge is measured against the last good one
 constexpr ZxEstimator feed_glitch() {
   ZxEstimator e = feed50(20);
-  e.on_edge(190000 + 3000);  // spurious edge 3 ms after the last one
+  e.on_edge(190000 + 3000);   // spurious edge 3 ms after the last one
+  e.on_edge(190000 + 10000);  // the real next edge
   return e;
 }
-static_assert(!feed_glitch().locked(193000), "glitch resets the lock");
+static_assert(feed_glitch().locked(200000), "a glitch does not drop the lock");
+static_assert(feed_glitch().half_period_us() == 10000, "and does not disturb the half period");
+// a glitch before any lock still breaks the sequence (nothing is trusted yet)
+constexpr ZxEstimator feed_early_glitch() {
+  ZxEstimator e(kMin, kMax, 8, kAge);
+  for (int i = 0; i < 4; i++)
+    e.on_edge(i * 10000);
+  e.on_edge(30000 + 3000);  // glitch with a lock still pending
+  return e;
+}
+static_assert(feed_early_glitch().valid_edges() == 0, "glitch before the lock resets the count");
+// a "now" taken just before an edge interrupt is older than the last edge: that is age 0, not a lost signal
+static_assert(feed50(20).locked(190000 - 5), "now slightly before the last edge: still locked");
+static_assert(!feed50(20).stale(190000 - 5), "and not stale");
+static_assert(feed50(20).age_us(190000 - 5) == 0, "age is 0");
 
 // works across the 32-bit microsecond wrap (about every 71.6 minutes)
 static_assert(feed50(20, 0xFFFFFFFFu - 50000).locked((0xFFFFFFFFu - 50000) + 19 * 10000 + 5000),

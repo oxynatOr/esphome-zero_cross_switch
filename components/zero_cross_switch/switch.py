@@ -8,6 +8,8 @@ from esphome.const import (
     CONF_INTERNAL,
     CONF_NUMBER,
     CONF_PLATFORM,
+    CONF_TX_PIN,
+    CONF_UART_ID,
     DEVICE_CLASS_FREQUENCY,
     STATE_CLASS_MEASUREMENT,
     UNIT_HERTZ,
@@ -109,10 +111,25 @@ def _monitor_only(config):
     return config
 
 
-CONFIG_SCHEMA = cv.All(_CHIP_SCHEMA, _monitor_only)
+# The relay timer uses the ESP-IDF gptimer driver (IDF 5.x).
+CONFIG_SCHEMA = cv.All(cv.only_with_framework("esp-idf"), _CHIP_SCHEMA, _monitor_only)
+
+
+def _check_uart_tx(config):
+    # The chip setup is a UART write. The uart is shared with the bl0942 sensor, so no tx-pin ownership check
+    # (uart.final_validate_device_schema would refuse the second user of the same tx_pin); just require that a tx_pin exists.
+    if config.get(CONF_CHIP_TYPE) != CHIP_BL0942:
+        return
+    uart_id = config[CONF_UART_ID]
+    for bus in fv.full_config.get().get("uart", []):
+        if bus[CONF_ID] == uart_id and CONF_TX_PIN not in bus:
+            raise cv.Invalid(
+                f"chip_type: bl0942 writes to the chip and needs a tx_pin on the uart '{uart_id}'"
+            )
 
 
 def _validate(config):
+    _check_uart_tx(config)
     if config[CONF_MIN_FREQUENCY] >= config[CONF_MAX_FREQUENCY]:
         raise cv.Invalid("min_frequency must be lower than max_frequency")
     if str(config[CONF_ZX_EDGE]) == "ANY" and config[CONF_ZX_EDGES_PER_PERIOD] != 2:
