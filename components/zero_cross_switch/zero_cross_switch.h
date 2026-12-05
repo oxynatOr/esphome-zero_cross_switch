@@ -34,13 +34,16 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
   void set_max_frequency(float hz) { max_frequency_ = hz; }
   void set_edges_needed(uint8_t n) { edges_needed_ = n; }
   void set_edges_per_period(uint8_t n) { edges_per_period_ = n; }
+  void set_max_asymmetry_us(uint32_t us) { max_asymmetry_us_ = us; }
   void set_isr_offset_us(int32_t us) { isr_offset_us_ = us; }
+  void set_restore_sync_timeout_ms(uint32_t ms) { restore_sync_timeout_ms_ = ms; }
   void set_frequency_sensor(sensor::Sensor *s) { frequency_sensor_ = s; }
   void set_chip(ZxChip *chip) { chip_ = chip; }
 
  protected:
   void write_state(bool state) override;
 
+  ZxEstimator snapshot_() const;                        // main task: consistent copy of the ISR-updated estimator
   void apply_now_(bool state);                          // main task: switch immediately
   void IRAM_ATTR drive_relay_isr_(bool state);          // ISR: switch immediately
   static void IRAM_ATTR zx_isr_(ZeroCrossSwitch *self);  // zero-cross edge (typed argument: ESPHome's attach_interrupt template needs it)
@@ -55,13 +58,10 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
   float max_frequency_{65.0f};
   uint8_t edges_needed_{8};
   uint8_t edges_per_period_{2};
+  uint32_t max_asymmetry_us_{200};
   int32_t isr_offset_us_{0};
   sensor::Sensor *frequency_sensor_{nullptr};
   ZxChip *chip_{nullptr};
-
-  // restore_mode: an ON state to restore is applied as soon as the zero-cross signal is locked (or after a timeout)
-  bool restore_pending_{false};
-  uint32_t restore_start_ms_{0};
 
   gptimer_handle_t timer_{nullptr};
   bool timer_ok_{false};
@@ -69,7 +69,12 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
   bool relay_inverted_{false};
 
   ZxEstimator *estimator_{nullptr};
-  bool was_locked_{false};  // main task: a lock existed and its loss has not been reported to the chip yet
+  uint32_t restore_sync_timeout_ms_{0};  // 0 = restore ON at once; else wait this long for a lock
+  bool restore_pending_{false};          // main task: an ON state to restore waits for the zero-cross lock
+  uint32_t restore_start_ms_{0};
+  bool booted_{false};     // setup() finished (the restore switch at boot is not counted as an unsynchronised switch)
+  bool was_locked_{false}; // main task: a lock existed and its loss has not been reported to the chip yet
+  bool asym_reported_{false};  // main task: the asymmetry warning was logged for the current episode
 
   // Shared between main task and ISRs. Single writer per field; see write_state() for the ordering.
   volatile bool pending_{false};
@@ -77,7 +82,8 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
   volatile bool armed_state_{false};
   volatile uint32_t request_ms_{0};
   volatile uint32_t synced_count_{0};
-  volatile uint32_t unsynced_count_{0};
+  volatile uint32_t unsynced_count_{0};      // written by the main task only
+  volatile uint32_t isr_unsynced_count_{0};  // written by the zero-cross ISR only (no atomics needed: one writer each)
   volatile uint32_t last_delay_us_{0};
 
   uint32_t last_publish_ms_{0};

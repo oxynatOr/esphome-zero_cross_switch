@@ -127,7 +127,12 @@ assert otherwise) it calls `Request(output_id, state, callback = direct_set_tram
 | OTA | synchronizer disabled during OTA | not handled |
 | Start of ZX mode | when chip init is done | 3 s after boot, refresh every 60 s |
 
-## 5. Ideas for extending the component (not done yet)
+> **Status note:** the tables in section 4 describe the first version of the component. Since then it also supports one edge per
+> period (`zx_edge: FALLING` + `zx_edges_per_period: 1`), re-writes OT_FUNX up to 3 times one second apart after a lost signal,
+> ignores single glitches while locked and honours `restore_mode`. The tool paths below (`_Input_`, `__Idea`) are not part of
+> this repository.
+
+## 5. Ideas for extending the component (partly done, see the note above)
 
 - **Several relays on one ZX source** (Power Strip Gen4: several outputs sharing one synchronizer; **inferred** from the request list with `capacity=3` and the `chid:%d Pending requests` log in the Gen4 code, not verified against the hardware): keep one
   estimator + one timer chain per edge, a request list per output, and the "smaller delay first" ordering of section 2.1.

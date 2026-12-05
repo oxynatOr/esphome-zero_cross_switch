@@ -1,0 +1,30 @@
+# Zero-cross MONITOR for the Shelly Plug PM Gen3 (no relay: the plug only measures). UNTESTED on a PM.
+# GPIO10 is, from the stock firmware, the BL0942's multiplexed CF/ZX pin (falling-edge interrupt input there). Like on the Plug M
+# it should output the energy pulse after a reset and the zero crossings after OT_FUNX = 2; chip_type: bl0942 writes that.
+#
+# Without relay_pin nothing is switched. The component follows the signal and publishes the measured mains frequency:
+#   - ~50.0 Hz  -> GPIO10 really carries the zero crossings (this confirms the pin and the edge setting)
+#   - no value / "NOT locked" in the log -> wrong pin, wrong edge or the chip setup did not take; try zx_edge: FALLING
+#     with zx_edges_per_period: 1 (the stock firmware's way) or check the pin with the pulse_counter of zx-probe.yaml
+# Do not run a pulse_counter on the same pin at the same time.
+#
+# Merge into shelly-plug-pm-gen3.yaml (configs/shelly-plug-pm-gen3 of the Free Shelly project): the `uart:` block with id
+# bl0942_uart already exists there.
+
+external_components:
+  - source:
+      type: local
+      path: ../components   # the `components` folder of this repository
+    components: [zero_cross_switch]
+
+switch:
+  - platform: zero_cross_switch
+    name: "ZX monitor"          # made internal automatically: it has no relay and does nothing
+    chip_type: bl0942
+    uart_id: bl0942_uart
+    zx_pin:
+      number: GPIO10
+      mode: INPUT_PULLUP        # stock firmware pulls the pin up
+    zx_edge: ANY                # level flips at every zero crossing (measured on the Plug M)
+    frequency:
+      name: "Mains frequency (zero-cross)"

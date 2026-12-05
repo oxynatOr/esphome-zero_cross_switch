@@ -1,6 +1,9 @@
 #include "zero_cross_switch.h"
 
+#include <cmath>
+
 #include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
 #include "esp_timer.h"
@@ -15,54 +18,68 @@ static const char *const TAG = "zero_cross_switch";
 // A request that no zero-cross edge picked up after this long is switched directly (the signal is probably gone).
 static constexpr uint32_t REQUEST_TIMEOUT_MS = 60;
 static constexpr uint32_t DIAG_INTERVAL_MS = 5000;
-// An ON state to restore waits this long for the zero-cross signal to lock before the relay is switched directly.
-static constexpr uint32_t RESTORE_LOCK_TIMEOUT_MS = 3000;
 
 static inline __attribute__((always_inline)) uint32_t now_us() { return static_cast<uint32_t>(esp_timer_get_time()); }
 
 void ZeroCrossSwitch::setup() {
-  this->relay_pin_->setup();
-  this->relay_gpio_ = this->relay_pin_->get_pin();
-  this->relay_inverted_ = this->relay_pin_->is_inverted();
-  this->relay_pin_->digital_write(false);
+  // Without a relay_pin this is a zero-cross monitor: it follows the signal (frequency, lock, chip setup) and switches nothing.
+  if (this->relay_pin_ != nullptr) {
+    this->relay_pin_->setup();
+    this->relay_gpio_ = this->relay_pin_->get_pin();
+    this->relay_inverted_ = this->relay_pin_->is_inverted();
+    this->relay_pin_->digital_write(false);
+  }
 
   // Edge intervals of a real zero-cross signal lie between the half periods of max_frequency and min_frequency.
   const uint32_t min_hp = half_period_us_from_mhz(static_cast<uint32_t>(this->max_frequency_ * 1000.0f));
   const uint32_t max_hp = half_period_us_from_mhz(static_cast<uint32_t>(this->min_frequency_ * 1000.0f));
-  this->estimator_ = new ZxEstimator(min_hp, max_hp, this->edges_needed_, 3 * max_hp, this->edges_per_period_);
+  this->estimator_ = new ZxEstimator(min_hp, max_hp, this->edges_needed_, 3 * max_hp, this->edges_per_period_,
+                                     this->max_asymmetry_us_ == 0 ? ZxEstimator::NO_ASYMMETRY_CHECK : this->max_asymmetry_us_);
 
   // One-shot timer with 1 us resolution that moves the relay at the right moment.
-  gptimer_config_t timer_config{};
-  timer_config.clk_src = GPTIMER_CLK_SRC_DEFAULT;
-  timer_config.direction = GPTIMER_COUNT_UP;
-  timer_config.resolution_hz = 1000000;
-  if (gptimer_new_timer(&timer_config, &this->timer_) == ESP_OK) {
-    gptimer_event_callbacks_t callbacks{};
-    callbacks.on_alarm = &ZeroCrossSwitch::timer_isr_;
-    if (gptimer_register_event_callbacks(this->timer_, &callbacks, this) == ESP_OK &&
-        gptimer_enable(this->timer_) == ESP_OK) {
-      this->timer_ok_ = true;
+  if (this->relay_pin_ != nullptr) {
+    gptimer_config_t timer_config{};
+    timer_config.clk_src = GPTIMER_CLK_SRC_DEFAULT;
+    timer_config.direction = GPTIMER_COUNT_UP;
+    timer_config.resolution_hz = 1000000;
+    if (gptimer_new_timer(&timer_config, &this->timer_) == ESP_OK) {
+      gptimer_event_callbacks_t callbacks{};
+      callbacks.on_alarm = &ZeroCrossSwitch::timer_isr_;
+      if (gptimer_register_event_callbacks(this->timer_, &callbacks, this) == ESP_OK &&
+          gptimer_enable(this->timer_) == ESP_OK) {
+        this->timer_ok_ = true;
+      }
     }
-  }
-  if (!this->timer_ok_) {
-    ESP_LOGW(TAG, "Hardware timer not available: switching without zero-cross synchronisation");
+    if (!this->timer_ok_) {
+      ESP_LOGW(TAG, "Hardware timer not available: switching without zero-cross synchronisation");
+    }
   }
 
   if (this->chip_ != nullptr)
     this->chip_->setup();
 
-  this->zx_pin_->setup();
-  this->zx_pin_->attach_interrupt(&ZeroCrossSwitch::zx_isr_, this, this->zx_edge_);
-
-  // restore_mode: the relay is OFF now. A state to restore as ON is applied from loop() once the signal is locked,
-  // so that it also switches at a zero crossing.
-  const auto initial = this->get_initial_state_with_restore_mode();
-  if (initial.has_value() && *initial) {
+  // Restore the relay like ESPHome's gpio switch does (restore_mode). No zero-cross lock exists yet, so this switches at once.
+  const bool initial_state = this->get_initial_state_with_restore_mode().value_or(false);
+  if (initial_state && this->relay_pin_ != nullptr && this->restore_sync_timeout_ms_ > 0) {
+    // restore_sync_timeout: keep the relay off and switch it on at a zero crossing once the signal is locked (see loop()).
     this->restore_pending_ = true;
     this->restore_start_ms_ = millis();
-  } else {
     this->publish_state(false);
+  } else if (initial_state) {
+    this->turn_on();
+  } else {
+    this->turn_off();
   }
+  this->booted_ = true;
+
+  this->zx_pin_->setup();
+  this->zx_pin_->attach_interrupt(&ZeroCrossSwitch::zx_isr_, this, this->zx_edge_);
+}
+
+// Consistent copy of the estimator: the zero-cross ISR updates several fields, so the main task must not read them piecemeal.
+ZxEstimator ZeroCrossSwitch::snapshot_() const {
+  InterruptLock lock;
+  return *this->estimator_;
 }
 
 void ZeroCrossSwitch::drive_relay_isr_(bool state) {
@@ -70,6 +87,8 @@ void ZeroCrossSwitch::drive_relay_isr_(bool state) {
 }
 
 void ZeroCrossSwitch::apply_now_(bool state) {
+  if (this->relay_pin_ == nullptr)
+    return;  // monitor mode: nothing to switch
   if (this->timer_ok_)
     gptimer_stop(this->timer_);  // drop a synchronised switch that may still be in flight
   this->relay_pin_->digital_write(state);
@@ -88,15 +107,19 @@ void ZeroCrossSwitch::zx_isr_(ZeroCrossSwitch *self) {
   uint32_t delay = 0;
   if (locked) {
     const uint32_t relay_time = state ? self->on_time_us_ : self->off_time_us_;
-    const int32_t d = static_cast<int32_t>(start_delay_us(relay_time, self->estimator_->half_period_us())) +
-                      self->isr_offset_us_;
-    delay = d > 1 ? static_cast<uint32_t>(d) : 0;
+    const uint32_t hp = self->estimator_->half_period_us();
+    delay = corrected_delay_us(start_delay_us(relay_time, hp), self->isr_offset_us_, hp);
   }
   if (delay == 0) {
     self->drive_relay_isr_(state);
-    self->unsynced_count_ = self->unsynced_count_ + 1;
+    self->isr_unsynced_count_ = self->isr_unsynced_count_ + 1;
     return;
   }
+
+  // The delay counts from the edge, but the timer starts a few us later: take the time spent here off the delay.
+  const uint32_t spent = now_us() - now;
+  if (delay > spent + 1)
+    delay -= spent;
 
   self->armed_state_ = state;
   self->last_delay_us_ = delay;
@@ -120,16 +143,29 @@ bool ZeroCrossSwitch::timer_isr_(gptimer_handle_t timer, const gptimer_alarm_eve
 
 void ZeroCrossSwitch::write_state(bool state) {
   this->restore_pending_ = false;  // any command replaces a pending restore
-  if (this->timer_ok_ && this->estimator_ != nullptr && this->estimator_->locked(now_us())) {
-    // Synchronised: hand the request to the next zero-cross edge. Order matters: state first, then the flag.
+  if (this->relay_pin_ == nullptr) {  // monitor mode: the switch entity does nothing
+    this->publish_state(state);
+    return;
+  }
+  bool locked = false;
+  if (this->timer_ok_ && this->estimator_ != nullptr) {
+    const ZxEstimator snap = this->snapshot_();
+    locked = snap.locked(now_us());
+  }
+  if (locked) {
+    // Synchronised: hand the request to the next zero-cross edge. The newest request wins, so drop a switch that is already
+    // armed (it could otherwise move the relay to the old state first). Order matters: state first, then the flag.
+    gptimer_stop(this->timer_);
     this->request_state_ = state;
     this->request_ms_ = millis();
     this->pending_ = true;
   } else {
     this->pending_ = false;
     this->apply_now_(state);
-    this->unsynced_count_ = this->unsynced_count_ + 1;
-    ESP_LOGD(TAG, "Switched immediately: no usable zero-cross signal");
+    if (this->booted_) {
+      this->unsynced_count_ = this->unsynced_count_ + 1;
+      ESP_LOGD(TAG, "Switched immediately: no usable zero-cross signal");
+    }
   }
   this->publish_state(state);
 }
@@ -138,19 +174,47 @@ void ZeroCrossSwitch::loop() {
   const uint32_t ms = millis();
   if (this->chip_ != nullptr)
     this->chip_->service(ms);
+  const ZxEstimator est = this->snapshot_();
   const uint32_t t_us = now_us();
-  if (this->restore_pending_ && (this->estimator_->locked(t_us) || (ms - this->restore_start_ms_) > RESTORE_LOCK_TIMEOUT_MS)) {
-    this->write_state(true);  // clears restore_pending_
+  if (this->restore_pending_) {
+    const bool locked_now = est.locked(t_us);
+    if (locked_now || static_cast<int32_t>(ms - this->restore_start_ms_) >= static_cast<int32_t>(this->restore_sync_timeout_ms_)) {
+      if (locked_now) {
+        ESP_LOGI(TAG, "Restoring the relay state ON at a zero crossing");
+      } else {
+        ESP_LOGW(TAG, "No zero-cross lock within %u ms: restoring the relay state ON immediately",
+                 (unsigned) this->restore_sync_timeout_ms_);
+      }
+      this->write_state(true);  // clears restore_pending_
+    }
   }
-  if (this->estimator_->locked(t_us)) {
+  if (est.locked(t_us)) {
+    if (!this->was_locked_) {
+      ESP_LOGI(TAG, "Zero-cross signal locked: %.2f Hz, edge asymmetry %u us", (double) (est.frequency_mhz() / 1000.0f),
+               (unsigned) est.asymmetry_us());
+      if (this->chip_ != nullptr)
+        this->chip_->on_signal_restored();
+    }
     this->was_locked_ = true;
-  } else if (this->was_locked_ && this->estimator_->stale(t_us)) {
-    this->was_locked_ = false;  // report a lost signal once per lock
-    ESP_LOGW(TAG, "Zero-cross signal lost");
-    if (this->chip_ != nullptr)
-      this->chip_->on_signal_lost(ms);
+    this->asym_reported_ = false;
+  } else if (est.stale(t_us)) {
+    if (this->was_locked_) {
+      this->was_locked_ = false;  // report a lost signal once per lock
+      ESP_LOGW(TAG, "Zero-cross signal lost");
+      if (this->frequency_sensor_ != nullptr)
+        this->frequency_sensor_->publish_state(NAN);  // do not leave the last value standing
+      if (this->chip_ != nullptr)
+        this->chip_->on_signal_lost(ms);
+    }
+  } else if (est.asymmetric() && !this->asym_reported_) {
+    ESP_LOGW(TAG,
+             "Zero-cross edges are not half a period apart (asymmetry %u us > %u us): not locking. Use zx_edge FALLING "
+             "(or RISING) with zx_edges_per_period: 1",
+             (unsigned) est.asymmetry_us(), (unsigned) this->max_asymmetry_us_);
+    this->asym_reported_ = true;
   }
-  if (this->pending_ && (ms - this->request_ms_) > REQUEST_TIMEOUT_MS) {
+  // Signed difference: a request made after "ms" was read must not look 49 days old.
+  if (this->pending_ && static_cast<int32_t>(ms - this->request_ms_) > static_cast<int32_t>(REQUEST_TIMEOUT_MS)) {
     this->pending_ = false;
     this->apply_now_(this->request_state_);
     this->unsynced_count_ = this->unsynced_count_ + 1;
@@ -160,15 +224,15 @@ void ZeroCrossSwitch::loop() {
   if (ms - this->last_publish_ms_ < DIAG_INTERVAL_MS)
     return;
   this->last_publish_ms_ = ms;
-  if (this->frequency_sensor_ != nullptr && this->estimator_->locked(now_us())) {
-    this->frequency_sensor_->publish_state(this->estimator_->frequency_mhz() / 1000.0f);
+  if (this->frequency_sensor_ != nullptr && est.locked(now_us())) {
+    this->frequency_sensor_->publish_state(est.frequency_mhz() / 1000.0f);
   }
   const uint32_t synced = this->synced_count_;
-  const uint32_t unsynced = this->unsynced_count_;
+  const uint32_t unsynced = this->unsynced_count_ + this->isr_unsynced_count_;
   if (synced != this->reported_synced_ || unsynced != this->reported_unsynced_) {
     ESP_LOGI(TAG, "Switches so far: %u synchronised, %u immediate; last delay %u us; zero-cross %s", (unsigned) synced,
              (unsigned) unsynced, (unsigned) this->last_delay_us_,
-             this->estimator_->locked(now_us()) ? "locked" : "NOT locked");
+             est.locked(now_us()) ? "locked" : "NOT locked");
     this->reported_synced_ = synced;
     this->reported_unsynced_ = unsynced;
   }
@@ -176,18 +240,35 @@ void ZeroCrossSwitch::loop() {
 
 void ZeroCrossSwitch::dump_config() {
   LOG_SWITCH("", "Zero-cross relay", this);
-  LOG_PIN("  Relay pin: ", this->relay_pin_);
+  if (this->relay_pin_ != nullptr) {
+    LOG_PIN("  Relay pin: ", this->relay_pin_);
+  } else {
+    ESP_LOGCONFIG(TAG, "  No relay pin: zero-cross monitor only, nothing is switched");
+  }
   LOG_PIN("  Zero-cross pin: ", this->zx_pin_);
-  ESP_LOGCONFIG(TAG, "  Relay time: on %u us, off %u us", (unsigned) this->on_time_us_, (unsigned) this->off_time_us_);
+  if (this->relay_pin_ != nullptr) {
+    ESP_LOGCONFIG(TAG, "  Relay time: on %u us, off %u us, offset %d us", (unsigned) this->on_time_us_,
+                  (unsigned) this->off_time_us_, (int) this->isr_offset_us_);
+  }
   ESP_LOGCONFIG(TAG, "  Accepted mains frequency: %.1f - %.1f Hz, %u clean edges to lock, %u edge(s) per mains period",
                 (double) this->min_frequency_, (double) this->max_frequency_, (unsigned) this->edges_needed_,
                 (unsigned) this->edges_per_period_);
+  if (this->edges_per_period_ == 2) {
+    if (this->max_asymmetry_us_ == 0) {
+      ESP_LOGCONFIG(TAG, "  Edge asymmetry check: off");
+    } else {
+      ESP_LOGCONFIG(TAG, "  Edge asymmetry check: max %u us", (unsigned) this->max_asymmetry_us_);
+    }
+  }
   if (this->chip_ != nullptr) {
     this->chip_->dump_config();
   } else {
     ESP_LOGCONFIG(TAG, "  Chip: none (zero-cross signal is provided by the hardware)");
   }
-  ESP_LOGCONFIG(TAG, "  Hardware timer: %s", this->timer_ok_ ? "ok" : "NOT available (immediate switching)");
+  if (this->relay_pin_ != nullptr && this->restore_sync_timeout_ms_ > 0)
+    ESP_LOGCONFIG(TAG, "  Restore ON waits up to %u ms for the zero-cross lock", (unsigned) this->restore_sync_timeout_ms_);
+  if (this->relay_pin_ != nullptr)
+    ESP_LOGCONFIG(TAG, "  Hardware timer: %s", this->timer_ok_ ? "ok" : "NOT available (immediate switching)");
   LOG_SENSOR("  ", "Frequency", this->frequency_sensor_);
 }
 
