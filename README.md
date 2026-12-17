@@ -96,7 +96,7 @@ Common to all chip types:
 | `min_frequency` / `max_frequency` | 45 / 65 | Accepted mains frequency in Hz (stock window) |
 | `edges_needed` | 8 | Clean edges in a row before the signal counts as locked |
 | `isr_offset_us` | 0 | Fine correction added to the delay, -2000..2000 (needs a scope to tune). A correction that would reach the edge itself moves the switch one half period later instead |
-| `restore_sync_timeout` | `0s` | Only matters for `restore_mode` states that restore ON. `0s`: switch on at boot at once. A time (max 60 s): keep the relay off until the zero-cross signal is locked and switch on at a zero crossing; without a lock after that time it switches on at once. With `chip_type: bl0942` the signal appears about 3.2 s after boot, so use more than that (for example `6s`). The state is published as OFF until then |
+| `restore_sync_timeout` | `0s` | Only matters when `restore_mode` closes the relay at boot (restoring ON, or OFF with `inverted: true`). `0s`: switch at boot at once. A time (max 60 s): keep the relay off until the zero-cross signal is locked and switch on at a zero crossing; without a lock after that time it switches on at once. With `chip_type: bl0942` the signal appears about 3.2 s after boot, so use more than that (for example `6s`). No state is published until then (Home Assistant shows it as unknown) |
 | `frequency` | none | Optional sensor with the measured mains frequency |
 
 ### `chip_type: none`
@@ -122,8 +122,8 @@ Leave out `relay_pin` and the component only follows the zero-cross signal: it s
 - The estimator refuses to lock on a signal with the wrong spacing, so a wrong `zx_edge` ends in plain switching, not in wrong timing.
 - Do not use a `pulse_counter` on the zero-cross pin at the same time.
 - ESP32 with ESP-IDF only (uses the `gptimer` driver); `esphome config` refuses other frameworks.
-- `restore_mode` is honored. An ON state is restored at boot immediately by default; with `restore_sync_timeout` it waits for the zero-cross lock and switches at a zero crossing (switching immediately after the timeout).
-- A single spurious edge while locked is ignored (it does not drop the lock). A signal that disappears sets the `frequency` sensor to unknown.
+- `restore_mode` is honored. A state that closes the relay is restored at boot immediately by default; with `restore_sync_timeout` it waits for the zero-cross lock and switches at a zero crossing (switching immediately after the timeout).
+- A single spurious edge while locked is ignored (it does not drop the lock, and no switch is timed from it). A signal that disappears sets the `frequency` sensor to unknown.
 - A new request replaces a switch that is already armed (the newest command wins).
 - Not done: the stock firmware disables its synchroniser during OTA. Here a request that waits for its edge during an OTA/flash write can be mistimed; the ESPHome API for an OTA state hook differs between versions.
 - The off switch is timed for the voltage zero crossing, like the on switch. For inductive loads the ideal off point is the current zero crossing; use `isr_offset_us` (one value for both directions) only after measuring.

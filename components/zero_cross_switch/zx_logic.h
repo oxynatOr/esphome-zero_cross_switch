@@ -61,13 +61,14 @@ class ZxEstimator {
         max_age_(max_age_us * (edges_per_period == 1 ? 2 : 1)),
         max_asym_(edges_per_period == 1 ? NO_ASYMMETRY_CHECK : max_asymmetry_us) {}
 
-  ZERO_CROSS_INLINE constexpr void on_edge(uint32_t now_us) {
+  // Returns false if the edge was ignored as a glitch: a switch must not be timed from it.
+  ZERO_CROSS_INLINE constexpr bool on_edge(uint32_t now_us) {
     if (have_last_) {
       const uint32_t dt = now_us - last_;  // unsigned: correct across the 32-bit wrap (every ~71 minutes)
       if (dt < min_hp_ * scale_ && valid_ >= need_) {
         // Glitch while locked: too close to the last edge to be the next zero crossing. Ignore it and keep the old reference
         // edge, so the real next edge is measured against it and the lock survives a single spurious pulse.
-        return;
+        return false;
       }
       if (dt >= min_hp_ * scale_ && dt <= max_hp_ * scale_) {
         const uint32_t sample = dt / scale_;  // half period
@@ -86,6 +87,7 @@ class ZxEstimator {
     }
     last_ = now_us;
     have_last_ = true;
+    return true;
   }
 
   // Difference between the two kinds of interval (0 until both were seen).

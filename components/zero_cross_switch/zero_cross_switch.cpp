@@ -60,11 +60,12 @@ void ZeroCrossSwitch::setup() {
 
   // Restore the relay like ESPHome's gpio switch does (restore_mode). No zero-cross lock exists yet, so this switches at once.
   const bool initial_state = this->get_initial_state_with_restore_mode().value_or(false);
-  if (initial_state && this->relay_pin_ != nullptr && this->restore_sync_timeout_ms_ > 0) {
+  const bool closes_relay = initial_state != this->inverted_;  // the level write_state() gets; "inverted" flips it
+  if (closes_relay && this->relay_pin_ != nullptr && this->restore_sync_timeout_ms_ > 0) {
     // restore_sync_timeout: keep the relay off and switch it on at a zero crossing once the signal is locked (see loop()).
+    // Nothing is published meanwhile: publish_state() would save the not yet restored state over the stored one.
     this->restore_pending_ = true;
     this->restore_start_ms_ = millis();
-    this->publish_state(false);
   } else if (initial_state) {
     this->turn_on();
   } else {
@@ -97,8 +98,8 @@ void ZeroCrossSwitch::apply_now_(bool state) {
 // Zero-cross edge (IRAM_ATTR is set on the declaration in the header). Every call stands for ONE zero crossing of the mains voltage.
 void ZeroCrossSwitch::zx_isr_(ZeroCrossSwitch *self) {
   const uint32_t now = now_us();
-  self->estimator_->on_edge(now);
-  if (!self->pending_)
+  const bool accepted = self->estimator_->on_edge(now);
+  if (!accepted || !self->pending_)  // a glitch is no reference edge: the request waits for the next real one
     return;
   self->pending_ = false;  // cleared BEFORE reading the request: a newer request sets it again
   const bool state = self->request_state_;
@@ -180,9 +181,9 @@ void ZeroCrossSwitch::loop() {
     const bool locked_now = est.locked(t_us);
     if (locked_now || static_cast<int32_t>(ms - this->restore_start_ms_) >= static_cast<int32_t>(this->restore_sync_timeout_ms_)) {
       if (locked_now) {
-        ESP_LOGI(TAG, "Restoring the relay state ON at a zero crossing");
+        ESP_LOGI(TAG, "Restoring the relay state at a zero crossing");
       } else {
-        ESP_LOGW(TAG, "No zero-cross lock within %u ms: restoring the relay state ON immediately",
+        ESP_LOGW(TAG, "No zero-cross lock within %u ms: restoring the relay state immediately",
                  (unsigned) this->restore_sync_timeout_ms_);
       }
       this->write_state(true);  // clears restore_pending_
@@ -266,7 +267,7 @@ void ZeroCrossSwitch::dump_config() {
     ESP_LOGCONFIG(TAG, "  Chip: none (zero-cross signal is provided by the hardware)");
   }
   if (this->relay_pin_ != nullptr && this->restore_sync_timeout_ms_ > 0)
-    ESP_LOGCONFIG(TAG, "  Restore ON waits up to %u ms for the zero-cross lock", (unsigned) this->restore_sync_timeout_ms_);
+    ESP_LOGCONFIG(TAG, "  Restore that closes the relay waits up to %u ms for the zero-cross lock", (unsigned) this->restore_sync_timeout_ms_);
   if (this->relay_pin_ != nullptr)
     ESP_LOGCONFIG(TAG, "  Hardware timer: %s", this->timer_ok_ ? "ok" : "NOT available (immediate switching)");
   LOG_SENSOR("  ", "Frequency", this->frequency_sensor_);

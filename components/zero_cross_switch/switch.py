@@ -76,7 +76,7 @@ BASE_SCHEMA = (
             cv.Optional(CONF_MAX_FREQUENCY, default=65.0): cv.float_range(min=10.0, max=100.0),
             cv.Optional(CONF_EDGES_NEEDED, default=8): cv.int_range(min=3, max=100),
             cv.Optional(CONF_ISR_OFFSET_US, default=0): cv.int_range(min=-2000, max=2000),
-            # restore_mode ON: 0s switches at boot at once. A time keeps the relay off until the zero-cross signal is locked
+            # restore_mode closing the relay: 0s switches at boot at once. A time keeps the relay off until the zero-cross signal is locked
             # (then it switches at a zero crossing) and switches at once if there is no lock within that time. With
             # chip_type: bl0942 the signal appears about 3.2 s after boot, so use more than that (e.g. 6s).
             cv.Optional(CONF_RESTORE_SYNC_TIMEOUT, default="0s"): cv.All(
