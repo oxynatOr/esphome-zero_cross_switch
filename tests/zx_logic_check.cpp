@@ -80,6 +80,14 @@ constexpr ZxEstimator feed_glitch() {
 }
 static_assert(feed_glitch().locked(200000), "a glitch does not drop the lock");
 static_assert(feed_glitch().half_period_us() == 10000, "and does not disturb the half period");
+// on_edge() tells the ISR whether a switch may be timed from that edge
+constexpr bool accepted_after_lock(uint32_t dt) {
+  ZxEstimator e = feed50(20);
+  return e.on_edge(190000 + dt);
+}
+static_assert(!accepted_after_lock(3000), "a glitch is not a reference edge");
+static_assert(accepted_after_lock(10000), "the next zero crossing is");
+static_assert(accepted_after_lock(50000), "an edge after a gap is a new reference");
 // a glitch before any lock still breaks the sequence (nothing is trusted yet)
 constexpr ZxEstimator feed_early_glitch() {
   ZxEstimator e(kMin, kMax, 8, kAge);
