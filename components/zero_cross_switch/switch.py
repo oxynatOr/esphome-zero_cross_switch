@@ -14,6 +14,7 @@ from esphome.const import (
     STATE_CLASS_MEASUREMENT,
     UNIT_HERTZ,
 )
+from esphome.core import CORE
 
 DEPENDENCIES = ["esp32"]
 AUTO_LOAD = ["sensor"]
@@ -21,6 +22,7 @@ AUTO_LOAD = ["sensor"]
 CONF_CHIP_TYPE = "chip_type"
 CONF_CHIP_ID = "chip_id"
 CONF_RELAY_PIN = "relay_pin"
+CONF_HOLD_STATE = "hold_state"  # pin option of newer ESPHome versions
 CONF_ZX_PIN = "zx_pin"
 CONF_ZX_EDGE = "zx_edge"
 CONF_ON_TIME_US = "on_time_us"
@@ -159,6 +161,13 @@ def _validate(config):
 FINAL_VALIDATE_SCHEMA = cv.Schema(_validate, extra=cv.ALLOW_EXTRA)
 
 
+def _any_relay_holds():
+    return any(
+        c.get(CONF_PLATFORM) == "zero_cross_switch" and c.get(CONF_RELAY_PIN, {}).get(CONF_HOLD_STATE)
+        for c in CORE.config.get("switch", [])
+    )
+
+
 async def to_code(config):
     if hasattr(switch, "new_switch"):
         var = await switch.new_switch(config)
@@ -175,7 +184,10 @@ async def to_code(config):
         # IRAM flag) still waits for the flash operation, so no new switch is armed during it.
         # ESP-IDF 5.5 names the ISR option GPTIMER_ISR_CACHE_SAFE, older 5.x releases GPTIMER_ISR_IRAM_SAFE; unknown names are
         # ignored.
-        if hasattr(esp32, "add_idf_sdkconfig_option"):
+        # Not with hold_state: ESPHome's hold refresh reads a table in flash (GPIO_HOLD_MASK), which would crash while the cache
+        # is disabled. The timer interrupt then waits for the end of the flash operation. The options are global, so one such
+        # relay decides for all.
+        if hasattr(esp32, "add_idf_sdkconfig_option") and not _any_relay_holds():
             esp32.add_idf_sdkconfig_option("CONFIG_GPTIMER_ISR_CACHE_SAFE", True)
             esp32.add_idf_sdkconfig_option("CONFIG_GPTIMER_ISR_IRAM_SAFE", True)
             esp32.add_idf_sdkconfig_option("CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM", True)

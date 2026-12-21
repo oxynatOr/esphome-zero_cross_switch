@@ -150,6 +150,15 @@ static_assert(corrected_delay_us(1000, -2000, 10000) == 9000, "offset past the e
 static_assert(corrected_delay_us(533, -2000, 8333) == 6866, "60 Hz wrap");
 static_assert(corrected_delay_us(3500, -100, 0) == 0, "unknown half period: switch now");
 
+// --- alarm plausibility: leftover alarms and alarms that never came ---
+static_assert(alarm_too_early(1000100, 1000000, 3500), "leftover alarm of a replaced switch");
+static_assert(!alarm_too_early(1003500, 1000000, 3500), "alarm on time");
+static_assert(!alarm_too_early(1000001, 1000000, 10), "a delay shorter than the slack is never too early");
+static_assert(!alarm_too_early(3400, 0xFFFFFFFFu - 99, 3500), "on time across the counter wrap");
+static_assert(!alarm_overdue(1003500, 1000000, 3500) && !alarm_overdue(1008500, 1000000, 3500), "within the tolerance");
+static_assert(alarm_overdue(1008501, 1000000, 3500), "overdue");
+static_assert(alarm_overdue(9000, 0xFFFFFFFFu - 99, 3500), "overdue across the counter wrap");
+
 // --- edge asymmetry (2 edges per period): intervals alternate a / b ---
 constexpr ZxEstimator feed_asym(uint32_t a, uint32_t b, uint32_t max_asym, int pairs = 15) {
   ZxEstimator e(kMin, kMax, 8, kAge, 2, max_asym);

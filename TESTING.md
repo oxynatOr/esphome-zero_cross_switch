@@ -17,6 +17,7 @@ Use `logger: level: DEBUG` and read the log live (`esphome logs`). Messages you 
 | `Switches so far: N synchronised, M immediate; last delay X us; zero-cross locked` | Printed every 5 s, only when a counter changed |
 | `Switched immediately: no usable zero-cross signal` (DEBUG) | The request found no lock and switched at once |
 | `No zero-cross edge within 60 ms: switched immediately` (WARN) | A synchronised request got no edge in time |
+| `The hardware timer did not fire: switched immediately` (WARN) | The timer alarm of a synchronised switch never came; should not happen, please report it |
 | `Zero-cross signal lost` (WARN) | A lock existed and the edges stopped |
 | `Zero-cross signal locked: 50.01 Hz, edge asymmetry X us` | A lock was gained; X is the measured edge asymmetry |
 | `Zero-cross edges are not half a period apart ...` (WARN) | Asymmetric signal, no lock: use one edge per period |
@@ -50,6 +51,7 @@ Pass: every switch is synchronised and the delays match. This is the result the 
 | `zx_edge: FALLING` with `zx_edges_per_period: 2` (wrong combination) | Never locks, `Switched immediately`, relay still works |
 | `chip_type: none` on a device whose pin stays on its CF pulse (no zero-cross signal) | Never locks, immediate switching, relay still works |
 | Toggle the relay 20 times in quick succession | The last command wins; the final state is the last request |
+| `hold_state: true` on `relay_pin`, 10 x on / off, then a restart with the relay on | The relay really moves on every synchronised switch and stays on during the restart |
 | `zx_edge: ANY` with `zx_edges_per_period: 1` | `esphome config` refuses ("must be 2") |
 
 Pass: the relay always switches; a wrong setup ends in plain switching, never in a stuck relay.

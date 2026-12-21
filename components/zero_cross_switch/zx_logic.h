@@ -32,6 +32,20 @@ ZERO_CROSS_INLINE constexpr uint32_t corrected_delay_us(uint32_t start_delay, in
   return static_cast<uint32_t>(d);
 }
 
+// Tolerance when an alarm is compared with the time it was armed (the timer starts a few us after that moment).
+constexpr uint32_t ALARM_SLACK_US = 20;
+// An armed switch whose alarm did not come this long after its time is switched by the main task instead.
+constexpr uint32_t ALARM_OVERDUE_US = 5000;
+
+// True if an alarm comes too early to belong to the switch armed at armed_us: it is left over from one that was replaced.
+ZERO_CROSS_INLINE constexpr bool alarm_too_early(uint32_t now_us, uint32_t armed_us, uint32_t delay_us) {
+  return (now_us - armed_us) + ALARM_SLACK_US < delay_us;  // unsigned: correct across the 32-bit wrap
+}
+// True if the alarm of the switch armed at armed_us should have come long ago.
+ZERO_CROSS_INLINE constexpr bool alarm_overdue(uint32_t now_us, uint32_t armed_us, uint32_t delay_us) {
+  return (now_us - armed_us) > delay_us + ALARM_OVERDUE_US;
+}
+
 // Half period in microseconds for a mains frequency given in millihertz (50000 -> 10000 us).
 ZERO_CROSS_INLINE constexpr uint32_t half_period_us_from_mhz(uint32_t frequency_mhz) {
   return frequency_mhz == 0 ? 0 : static_cast<uint32_t>(500000000ULL / frequency_mhz);

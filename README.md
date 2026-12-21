@@ -116,7 +116,7 @@ Leave out `relay_pin` and the component only follows the zero-cross signal: it s
 ## Limits
 
 - The relay times are Shelly's numbers. They were not measured here, and the timing cannot be proven without a scope. A wrong timing is no better than random and can be worse than switching immediately.
-- Flash operations (for example saving preferences) delay the zero-cross interrupt by milliseconds. A switch that is already armed still fires on time (the timer interrupt is placed in IRAM), but a request that waits for its edge during a flash operation is mistimed.
+- Flash operations (for example saving preferences) delay the zero-cross interrupt by milliseconds. A switch that is already armed still fires on time (the timer interrupt is placed in IRAM; not if a relay uses `hold_state: true`, then it fires after the flash operation), but a request that waits for its edge during a flash operation is mistimed.
 - One relay per zero-cross pin: two `zero_cross_switch` entries on the same `zx_pin` are refused (ESP-IDF allows one interrupt handler per pin). Several relays on one signal (e.g. a power strip) are not supported yet.
 - With `chip_type: bl0942`, writes share the UART with the `bl0942` sensor. A write that overlaps a poll reply can cost one sample (ESPHome drops frames with a bad checksum); it does not affect switching.
 - The estimator refuses to lock on a signal with the wrong spacing, so a wrong `zx_edge` ends in plain switching, not in wrong timing.
@@ -125,6 +125,8 @@ Leave out `relay_pin` and the component only follows the zero-cross signal: it s
 - `restore_mode` is honored. A state that closes the relay is restored at boot immediately by default; with `restore_sync_timeout` it waits for the zero-cross lock and switches at a zero crossing (switching immediately after the timeout).
 - A single spurious edge while locked is ignored (it does not drop the lock, and no switch is timed from it). A signal that disappears sets the `frequency` sensor to unknown.
 - A new request replaces a switch that is already armed (the newest command wins).
+- If the hardware timer does not fire within 5 ms after its time, the main loop switches the relay immediately and logs a warning. This checks the timer, not the relay: there is no feedback from the contacts.
+- `hold_state: true` on `relay_pin` is supported. A relay that was held across a restart is left as it is until the state is restored.
 - Not done: the stock firmware disables its synchroniser during OTA. Here a request that waits for its edge during an OTA/flash write can be mistimed; the ESPHome API for an OTA state hook differs between versions.
 - The off switch is timed for the voltage zero crossing, like the on switch. For inductive loads the ideal off point is the current zero crossing; use `isr_offset_us` (one value for both directions) only after measuring.
 - The relay times are fixed. Industrial point-on-wave controllers (e.g. Siemens SIPROTEC 5 PoW, GE RPH3) additionally compensate drift (temperature, coil voltage, idle time) from feedback; this component has no feedback.
@@ -136,7 +138,7 @@ A chip is a small class in `components/zero_cross_switch/` (see `zx_chip.h`, `bl
 
 ## Checks
 
-`tests/zx_logic_check.cpp` verifies the delay math, the offset wrap, the lock logic (including the asymmetry check and one edge per period) and the BL0942 frames at compile time (50/60 Hz, wrong signal shapes, glitches, counter wrap). `esphome config` rejects `uart_id` without `chip_type: bl0942`, `zx_edge: ANY` with `zx_edges_per_period: 1` and two switches on the same `zx_pin`. See `TESTING.md` for the tests on a device.
+`tests/zx_logic_check.cpp` verifies the delay math, the offset wrap, the lock logic (including the asymmetry check and one edge per period) and the BL0942 frames at compile time (50/60 Hz, wrong signal shapes, glitches, counter wrap). `esphome config` rejects `uart_id` without `chip_type: bl0942`, `zx_edge: ANY` with `zx_edges_per_period: 1` and two switches on the same `zx_pin`. `tests/switch_check.cpp` runs the real switching code on a PC with a fake timer and fake pins (synchronised switch, missing alarm, replaced switch, fallbacks, restore). See `TESTING.md` for the tests on a device.
 
 ## License
 
