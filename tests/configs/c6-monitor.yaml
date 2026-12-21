@@ -1,0 +1,15 @@
+# Monitor without a relay.
+esphome: {name: zcs-c6-monitor}
+external_components:
+  - source: {type: local, path: ../../components}
+    components: [zero_cross_switch]
+logger:
+esp32:
+  board: esp32-c6-devkitc-1
+  framework: {type: esp-idf, version: "${idf_version}"}
+switch:
+  - platform: zero_cross_switch
+    name: Monitor
+    zx_pin: GPIO10
+    zx_edge: ANY
+    frequency: {name: Mains frequency}

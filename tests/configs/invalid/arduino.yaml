@@ -1,0 +1,11 @@
+# expect: only available with framework(s) esp-idf
+esphome: {name: zcs-invalid}
+external_components:
+  - source: {type: local, path: ../../../components}
+    components: [zero_cross_switch]
+logger:
+esp32:
+  board: esp32-c3-devkitm-1
+  framework: {type: arduino}
+switch:
+  - {platform: zero_cross_switch, name: Relay, relay_pin: GPIO0, zx_pin: GPIO3, zx_edge: ANY}

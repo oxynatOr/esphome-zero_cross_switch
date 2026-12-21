@@ -120,7 +120,7 @@ def _monitor_only(config):
     return config
 
 
-# The relay timer uses the ESP-IDF gptimer driver (IDF 5.x).
+# The relay timer uses the ESP-IDF gptimer driver (IDF 5.x and 6.x).
 CONFIG_SCHEMA = cv.All(cv.only_with_framework("esp-idf"), _CHIP_SCHEMA, _monitor_only)
 
 

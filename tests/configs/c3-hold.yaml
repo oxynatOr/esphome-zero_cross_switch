@@ -1,0 +1,15 @@
+# hold_state on the relay pin (needs the ISR pin and no flash-safe timer interrupt).
+esphome: {name: zcs-c3-hold}
+external_components:
+  - source: {type: local, path: ../../components}
+    components: [zero_cross_switch]
+logger:
+esp32:
+  board: esp32-c3-devkitm-1
+  framework: {type: esp-idf, version: "${idf_version}"}
+switch:
+  - platform: zero_cross_switch
+    name: Relay
+    relay_pin: {number: GPIO10, hold_state: true}
+    zx_pin: GPIO3
+    zx_edge: ANY

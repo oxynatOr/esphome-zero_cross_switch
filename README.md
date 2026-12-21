@@ -7,7 +7,8 @@
 
 <p align="center">
   <img alt="ESPHome" src="https://img.shields.io/badge/ESPHome-external%20component-0969da">
-  <img alt="ESP-IDF" src="https://img.shields.io/badge/ESP--IDF-5.x-555">
+  <img alt="ESP-IDF" src="https://img.shields.io/badge/ESP--IDF-5.5%20%7C%206.1-555">
+  <a href="https://github.com/oxynatOr/esphome-zero_cross_switch/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/oxynatOr/esphome-zero_cross_switch/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <img alt="Status" src="https://img.shields.io/badge/status-experimental-d29922">
   <img alt="Tested" src="https://img.shields.io/badge/tested-Shelly%20Plug%20M%20Gen3-1a7f37">
 </p>
@@ -138,7 +139,7 @@ A chip is a small class in `components/zero_cross_switch/` (see `zx_chip.h`, `bl
 
 ## Checks
 
-`tests/zx_logic_check.cpp` verifies the delay math, the offset wrap, the lock logic (including the asymmetry check and one edge per period) and the BL0942 frames at compile time (50/60 Hz, wrong signal shapes, glitches, counter wrap). `esphome config` rejects `uart_id` without `chip_type: bl0942`, `zx_edge: ANY` with `zx_edges_per_period: 1` and two switches on the same `zx_pin`. `tests/switch_check.cpp` runs the real switching code on a PC with a fake timer and fake pins (synchronised switch, missing alarm, replaced switch, fallbacks, restore). See `TESTING.md` for the tests on a device.
+`tests/zx_logic_check.cpp` verifies the delay math, the offset wrap, the lock logic (including the asymmetry check and one edge per period) and the BL0942 frames at compile time (50/60 Hz, wrong signal shapes, glitches, counter wrap). `esphome config` rejects `uart_id` without `chip_type: bl0942`, `zx_edge: ANY` with `zx_edges_per_period: 1` and two switches on the same `zx_pin`. `tests/switch_check.cpp` runs the real switching code on a PC with a fake timer and fake pins (synchronised switch, missing alarm, replaced switch, fallbacks, restore). `docker/check.sh` runs these checks and builds the firmware of every `tests/configs/*.yaml` with ESP-IDF 5.5 and 6.1; the CI runs the same script. See `TESTING.md` for the tests on a device.
 
 ## License
 

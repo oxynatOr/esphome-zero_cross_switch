@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Everything runs through docker/check.sh, so a failure can be repeated locally with the same command.
+jobs:
+  checks:
+    name: Host tests and config validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash docker/check.sh host
+      - run: bash docker/check.sh config
+
+  build:
+    name: Build (ESP-IDF ${{ matrix.idf }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        idf: ["5.5.6", "6.1.1"]
+    steps:
+      - uses: actions/checkout@v7
+      # ESP-IDF, toolchains and ccache; the build folders themselves are not kept.
+      - uses: actions/cache@v6
+        with:
+          path: ~/esphome-cache/esphome
+          key: idf-${{ matrix.idf }}-${{ hashFiles('docker/check.sh', 'tests/configs/*.yaml') }}
+          restore-keys: idf-${{ matrix.idf }}-
+      - run: |
+          mkdir -p "$HOME/esphome-cache"
+          echo "ZCS_CACHE=$HOME/esphome-cache" >> "$GITHUB_ENV"
+      - run: bash docker/check.sh build ${{ matrix.idf }}
+      # The container writes as root; the cache step has to read the files.
+      - if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$HOME/esphome-cache"

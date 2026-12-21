@@ -1,0 +1,16 @@
+# Classic ESP32 (Xtensa), inverted relay on a pin above 31, one edge per mains period.
+esphome: {name: zcs-esp32}
+external_components:
+  - source: {type: local, path: ../../components}
+    components: [zero_cross_switch]
+logger:
+esp32:
+  board: esp32dev
+  framework: {type: esp-idf, version: "${idf_version}"}
+switch:
+  - platform: zero_cross_switch
+    name: Relay
+    relay_pin: {number: GPIO33, inverted: true}
+    zx_pin: GPIO34
+    zx_edge: FALLING
+    zx_edges_per_period: 1
