@@ -85,10 +85,10 @@ class ZxEstimator {
         return false;
       }
       if (dt >= min_hp_ * scale_ && dt <= max_hp_ * scale_) {
-        const uint32_t sample = dt / scale_;  // half period
-        hp_ = valid_ == 0 ? sample : static_cast<uint32_t>((static_cast<uint64_t>(hp_) * 7 + sample) / 8);
+        const uint32_t sample = (dt << FRAC_BITS) / scale_;  // half period
+        hp_ = valid_ == 0 ? sample : average(hp_, sample);
         uint32_t &alt = parity_ ? hp_b_ : hp_a_;
-        alt = alt == 0 ? sample : static_cast<uint32_t>((static_cast<uint64_t>(alt) * 7 + sample) / 8);
+        alt = alt == 0 ? sample : average(alt, sample);
         parity_ = !parity_;
         if (valid_ < 255)
           valid_++;
@@ -106,7 +106,7 @@ class ZxEstimator {
 
   // Difference between the two kinds of interval (0 until both were seen).
   ZERO_CROSS_INLINE constexpr uint32_t asymmetry_us() const {
-    return (hp_a_ == 0 || hp_b_ == 0) ? 0 : (hp_a_ > hp_b_ ? hp_a_ - hp_b_ : hp_b_ - hp_a_);
+    return (hp_a_ == 0 || hp_b_ == 0) ? 0 : to_us(hp_a_ > hp_b_ ? hp_a_ - hp_b_ : hp_b_ - hp_a_);
   }
   // Enough plausible edges, but the edges are not half a period apart.
   ZERO_CROSS_INLINE constexpr bool asymmetric() const {
@@ -124,23 +124,29 @@ class ZxEstimator {
     const int32_t d = static_cast<int32_t>(now_us - last_);
     return d < 0 ? 0 : static_cast<uint32_t>(d);
   }
-  ZERO_CROSS_INLINE constexpr uint32_t half_period_us() const { return hp_; }
+  ZERO_CROSS_INLINE constexpr uint32_t half_period_us() const { return to_us(hp_); }
   ZERO_CROSS_INLINE constexpr uint8_t valid_edges() const { return valid_; }
   ZERO_CROSS_INLINE constexpr uint32_t last_edge_us() const { return last_; }
 
   // Mains frequency in millihertz (0 if unknown).
   ZERO_CROSS_INLINE constexpr uint32_t frequency_mhz() const {
-    return hp_ == 0 ? 0 : static_cast<uint32_t>(500000000ULL / hp_);
+    return hp_ == 0 ? 0 : static_cast<uint32_t>(((500000000ULL << FRAC_BITS) + hp_ / 2) / hp_);
   }
 
  private:
+  // The averages keep fractions of a microsecond. In whole microseconds the division always rounded down, which made the
+  // frequency read about 0.02 Hz too high. The largest value (10 Hz, 100 ms interval) times 8 still fits in 32 bits.
+  static constexpr uint32_t FRAC_BITS = 8;
+  ZERO_CROSS_INLINE static constexpr uint32_t average(uint32_t old, uint32_t sample) { return (old * 7 + sample + 4) / 8; }
+  ZERO_CROSS_INLINE static constexpr uint32_t to_us(uint32_t v) { return (v + (1u << (FRAC_BITS - 1))) >> FRAC_BITS; }
+
   uint32_t min_hp_, max_hp_;
   uint8_t need_;
   uint32_t scale_;
   uint32_t max_age_;
   uint32_t max_asym_;
   uint32_t last_{0};
-  uint32_t hp_{0};
+  uint32_t hp_{0};    // half period, in 1/256 us like hp_a_ and hp_b_
   uint32_t hp_a_{0};  // average of every second interval ...
   uint32_t hp_b_{0};  // ... and of the others
   bool parity_{false};

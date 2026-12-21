@@ -3,7 +3,7 @@
 #
 #   docker/check.sh                everything: host, config and the builds for every ESP-IDF version (in parallel)
 #   docker/check.sh host           logic checks and the switching test on the PC
-#   docker/check.sh config         "esphome config": tests/configs/*.yaml are accepted, tests/configs/invalid/*.yaml refused
+#   docker/check.sh config         "esphome config": tests/configs and the examples are accepted, tests/configs/invalid refused
 #   docker/check.sh build 5.5.6    firmware of every tests/configs/*.yaml with this ESP-IDF version
 #
 # The checkout is mounted read-only. Toolchains and build output stay in one named volume per ESP-IDF version (ZCS_CACHE sets
@@ -25,13 +25,14 @@ host() {
     echo "zx_logic_check: OK"
     # The component is never deleted on a device, so its allocations are no leaks.
     g++ -std=gnu++17 -Wall -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -I fakes -I $I \
-      switch_check.cpp $I/zero_cross_switch.cpp -o /tmp/switch_check
+      switch_check.cpp $I/*.cpp -o /tmp/switch_check
     ASAN_OPTIONS=detect_leaks=0 /tmp/switch_check'
 }
 
 config() {
   docker run --rm -v "$SRC:/src:ro" --entrypoint bash "$ESPHOME_IMAGE" -ec '
-    cp -r /src/components /src/tests /tmp/ && cd /tmp/tests/configs
+    cp -r /src/components /src/tests /src/examples /tmp/ && cd /tmp/tests/configs
+    ln -s /tmp/components /tmp/tests/components  # "../components" of the examples, seen from tests/examples
     check() {
       local out rc=0 want
       out="$(esphome -s idf_version '"${IDF_VERSIONS[-1]}"' config "$1" 2>&1)" || rc=$?
@@ -44,7 +45,7 @@ config() {
       echo "$1: FAILED (exit $rc)"; echo "$out" | tail -40; return 1
     }
     pids=()
-    for f in *.yaml invalid/*.yaml; do check "$f" & pids+=($!); done
+    for f in *.yaml invalid/*.yaml ../examples/*.yaml ../../examples/generic.yaml; do check "$f" & pids+=($!); done
     failed=0
     for p in "${pids[@]}"; do wait "$p" || failed=1; done
     exit $failed'

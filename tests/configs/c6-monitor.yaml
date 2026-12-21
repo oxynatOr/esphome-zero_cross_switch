@@ -1,4 +1,4 @@
-# Monitor without a relay.
+# Monitor without a relay, BL0942 with another chip address.
 esphome: {name: zcs-c6-monitor}
 external_components:
   - source: {type: local, path: ../../components}
@@ -7,9 +7,15 @@ logger:
 esp32:
   board: esp32-c6-devkitc-1
   framework: {type: esp-idf, version: "${idf_version}"}
+uart: {id: bl0942_uart, tx_pin: GPIO7, rx_pin: GPIO6, baud_rate: 9600}
+sensor:
+  - {platform: bl0942, uart_id: bl0942_uart, address: 1, voltage: {name: Voltage}}
 switch:
   - platform: zero_cross_switch
     name: Monitor
     zx_pin: GPIO10
     zx_edge: ANY
+    chip_type: bl0942
+    uart_id: bl0942_uart
+    address: 1
     frequency: {name: Mains frequency}

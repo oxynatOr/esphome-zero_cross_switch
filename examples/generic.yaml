@@ -3,7 +3,14 @@
 #
 # Check the signal first: count the edges per minute on zx_pin (see zx-probe.yaml). One zero crossing must be exactly one
 # edge: pick RISING / FALLING for a pulse per zero crossing, ANY if the level flips at every zero crossing.
+# With a pulse, both flanks have the right spacing, but neither is the zero crossing itself: the rising flank of a pulse around the
+# crossing comes about half a pulse width early, the falling one as much late. Correct that with isr_offset_us (see README).
 # The relay times below are the Shelly defaults; measure your relay (scope) and set on_time_us / off_time_us.
+
+esphome:
+  name: zero-cross-relay
+
+logger:
 
 esp32:
   board: esp32-c3-devkitm-1

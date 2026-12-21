@@ -23,7 +23,7 @@
   <a href="TESTING.md">Test plan</a>
 </p>
 
-| Measured on a Plug M Gen3 | |
+| Measured on a Plug M Gen3 (first version, October 2026) | |
 |---|---|
 | Mains frequency | 50.00-50.02 Hz |
 | Switches synchronised | 6 of 6 |
@@ -40,7 +40,7 @@ It follows a zero-cross signal on a GPIO, measures the mains frequency, and dela
 
 | Device | `chip_type` | Result |
 |---|---|---|
-| Shelly Plug M Gen3 (relay GPIO0, ZX GPIO3 of the BL0942, `zx_edge: ANY`) | `bl0942` | Locks on the signal (50.00-50.02 Hz; the BL0942 reads 50.01-50.03 Hz). 6 of 6 switches synchronised, 0 immediate; delays 3505 us (on) and 2198-2208 us (off), matching the 3500 / 2200 us expected at 50 Hz. |
+| Shelly Plug M Gen3 (relay GPIO0, ZX GPIO3 of the BL0942, `zx_edge: ANY`) | `bl0942` | Locks on the signal (50.00-50.02 Hz; the BL0942 reads 50.01-50.03 Hz). 6 of 6 switches synchronised, 0 immediate; delays 3505 us (on) and 2198-2208 us (off), matching the 3500 / 2200 us expected at 50 Hz. Measured with the first version (October 2026); the switching code has changed since and has not been measured again. |
 | other Shelly plugs / BL0942 devices | `bl0942` | untested, reports welcome |
 | other power meter ICs | not supported yet | will be added after a test on real hardware |
 
@@ -104,11 +104,12 @@ Common to all chip types:
 The hardware already provides the zero-cross signal on `zx_pin`. No further options.
 
 ### `chip_type: bl0942`
-GPIO3 of the Plug M Gen3 is the BL0942's multiplexed CF/ZX pin and outputs the energy pulse (CF) after a reset. About 3 s after boot the component writes register OT_FUNX = 2 over the UART (unlock first), as the stock firmware does, and repeats it every 60 s, and right away (up to 3 attempts, one second apart) when a locked signal disappears, in case the chip was reset. The pin then flips at every zero crossing (use `zx_edge: ANY`).
+GPIO3 of the Plug M Gen3 is the BL0942's multiplexed CF/ZX pin and outputs the energy pulse (CF) after a reset. About 3 s after boot the component writes register OT_FUNX = 2 over the UART (unlock first), as the stock firmware does, and repeats it every 60 s. It also repeats it up to 3 times, one second apart, if no signal appears after the first write, and right away (up to 3 attempts, one second apart) when a locked signal disappears, in case the chip was reset. The pin then flips at every zero crossing (use `zx_edge: ANY`).
 
 | Option | Description |
 |---|---|
 | `uart_id` | required: the UART bus of the `bl0942` sensor |
+| `address` | chip address 0-3, default 0. Must be the `address` of the `bl0942` sensor; `esphome config` refuses a mismatch |
 
 ## Monitor mode (no relay)
 
@@ -120,7 +121,7 @@ Leave out `relay_pin` and the component only follows the zero-cross signal: it s
 - Flash operations (for example saving preferences) delay the zero-cross interrupt by milliseconds. A switch that is already armed still fires on time (the timer interrupt is placed in IRAM; not if a relay uses `hold_state: true`, then it fires after the flash operation), but a request that waits for its edge during a flash operation is mistimed.
 - One relay per zero-cross pin: two `zero_cross_switch` entries on the same `zx_pin` are refused (ESP-IDF allows one interrupt handler per pin). Several relays on one signal (e.g. a power strip) are not supported yet.
 - With `chip_type: bl0942`, writes share the UART with the `bl0942` sensor. A write that overlaps a poll reply can cost one sample (ESPHome drops frames with a bad checksum); it does not affect switching.
-- The estimator refuses to lock on a signal with the wrong spacing, so a wrong `zx_edge` ends in plain switching, not in wrong timing.
+- The estimator refuses to lock on edges with the wrong spacing; the relay is then switched immediately. It cannot see where an edge lies relative to the real zero crossing. With one pulse per zero crossing (typical for optocoupler circuits) both `RISING` and `FALLING` lock, but the edge is off by a part of the pulse width, and so is the switching. For a pulse centred on the crossing, set `isr_offset_us` to about half the pulse width with `RISING`, or to minus half of it with `FALLING`, and check with a scope.
 - Do not use a `pulse_counter` on the zero-cross pin at the same time.
 - ESP32 with ESP-IDF only (uses the `gptimer` driver); `esphome config` refuses other frameworks.
 - `restore_mode` is honored. A state that closes the relay is restored at boot immediately by default; with `restore_sync_timeout` it waits for the zero-cross lock and switches at a zero crossing (switching immediately after the timeout).

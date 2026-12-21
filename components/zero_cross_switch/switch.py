@@ -4,6 +4,7 @@ import esphome.final_validate as fv
 from esphome import pins
 from esphome.components import esp32, sensor, switch, uart
 from esphome.const import (
+    CONF_ADDRESS,
     CONF_ID,
     CONF_INTERNAL,
     CONF_NUMBER,
@@ -103,7 +104,11 @@ _CHIP_SCHEMA = cv.typed_schema(
         # BL0942 (e.g. Shelly Plug M Gen3): its CF/ZX pin carries the zero crossing only after register OT_FUNX = 2 was
         # written over the UART of the bl0942 sensor.
         CHIP_BL0942: BASE_SCHEMA.extend(
-            {cv.GenerateID(CONF_CHIP_ID): cv.declare_id(Bl0942ZxChip)}
+            {
+                cv.GenerateID(CONF_CHIP_ID): cv.declare_id(Bl0942ZxChip),
+                # Same value as "address" of the bl0942 sensor: the chip ignores writes to another address.
+                cv.Optional(CONF_ADDRESS, default=0): cv.int_range(min=0, max=3),
+            }
         ).extend(uart.UART_DEVICE_SCHEMA),
     },
     key=CONF_CHIP_TYPE,
@@ -137,8 +142,25 @@ def _check_uart_tx(config):
             )
 
 
+def _check_address(config):
+    # A wrong address fails silently (the pin never shows the zero crossings), so compare it with the sensors on the same bus.
+    if config.get(CONF_CHIP_TYPE) != CHIP_BL0942:
+        return
+    known = {
+        s.get(CONF_ADDRESS, 0)
+        for s in fv.full_config.get().get("sensor", [])
+        if s.get(CONF_PLATFORM) == "bl0942" and s.get(CONF_UART_ID) == config[CONF_UART_ID]
+    }
+    if known and config[CONF_ADDRESS] not in known:
+        raise cv.Invalid(
+            f"address {config[CONF_ADDRESS]} does not match the bl0942 sensor on the same uart "
+            f"(address {', '.join(str(a) for a in sorted(known))})"
+        )
+
+
 def _validate(config):
     _check_uart_tx(config)
+    _check_address(config)
     if config[CONF_MIN_FREQUENCY] >= config[CONF_MAX_FREQUENCY]:
         raise cv.Invalid("min_frequency must be lower than max_frequency")
     if str(config[CONF_ZX_EDGE]) == "ANY" and config[CONF_ZX_EDGES_PER_PERIOD] != 2:
@@ -210,6 +232,7 @@ async def to_code(config):
         cg.add_global(cg.RawStatement('#include "esphome/components/zero_cross_switch/bl0942.h"'))
         chip = cg.new_Pvariable(config[CONF_CHIP_ID])
         await uart.register_uart_device(chip, config)
+        cg.add(chip.set_address(config[CONF_ADDRESS]))
         cg.add(var.set_chip(chip))
 
     if CONF_FREQUENCY in config:

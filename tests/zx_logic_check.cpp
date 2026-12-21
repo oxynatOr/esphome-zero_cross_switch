@@ -150,6 +150,28 @@ static_assert(corrected_delay_us(1000, -2000, 10000) == 9000, "offset past the e
 static_assert(corrected_delay_us(533, -2000, 8333) == 6866, "60 Hz wrap");
 static_assert(corrected_delay_us(3500, -100, 0) == 0, "unknown half period: switch now");
 
+// --- the average does not drift: jitter that cancels out leaves 50.00 Hz, and an old wrong value fades completely ---
+constexpr ZxEstimator feed_jitter() {
+  ZxEstimator e(kMin, kMax, 8, kAge);
+  uint32_t t = 0;
+  e.on_edge(t);
+  t += 9900;  // first interval 100 us short
+  e.on_edge(t);
+  for (int i = 0; i < 200; i++) {
+    t += i % 2 == 0 ? 10003 : 9997;
+    e.on_edge(t);
+  }
+  return e;
+}
+static_assert(feed_jitter().frequency_mhz() >= 49995 && feed_jitter().frequency_mhz() <= 50005, "no bias of the average");
+constexpr ZxEstimator feed_slowest() {
+  ZxEstimator e(5000, 50000, 8, 150000, 1);  // 10 Hz, one edge per period: the largest interval that is averaged
+  for (uint32_t i = 0; i < 20; i++)
+    e.on_edge(i * 100000);
+  return e;
+}
+static_assert(feed_slowest().half_period_us() == 50000 && feed_slowest().frequency_mhz() == 10000, "no overflow at 10 Hz");
+
 // --- alarm plausibility: leftover alarms and alarms that never came ---
 static_assert(alarm_too_early(1000100, 1000000, 3500), "leftover alarm of a replaced switch");
 static_assert(!alarm_too_early(1003500, 1000000, 3500), "alarm on time");
@@ -199,5 +221,7 @@ static_assert(same(bl0942_write_frame(BL0942_REG_OT_FUNX, BL0942_OT_FUNX_ZX), {0
               "OT_FUNX = 2 frame");
 static_assert(same(bl0942_write_frame(BL0942_REG_OT_FUNX, 0), {0xA8, 0x18, 0x00, 0x00, 0x00, 0x3F}),
               "OT_FUNX = 0 frame");
+static_assert(same(bl0942_write_frame(BL0942_REG_OT_FUNX, BL0942_OT_FUNX_ZX, 1), {0xA9, 0x18, 0x02, 0x00, 0x00, 0x3C}),
+              "OT_FUNX = 2 frame for chip address 1");
 
 int main() { return 0; }

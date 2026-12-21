@@ -1,6 +1,7 @@
 // Runs the real zero_cross_switch.cpp on a PC against fakes of the timer and the pins (tests/fakes). From this folder:
-//   g++ -std=gnu++17 -Ifakes -I../components/zero_cross_switch switch_check.cpp ../components/zero_cross_switch/zero_cross_switch.cpp -o /tmp/switch_check && /tmp/switch_check
+//   g++ -std=gnu++17 -Ifakes -I../components/zero_cross_switch switch_check.cpp ../components/zero_cross_switch/*.cpp -o /tmp/switch_check && /tmp/switch_check
 #include "zero_cross_switch.h"
+#include "bl0942.h"
 
 #include <initializer_list>
 
@@ -150,7 +151,34 @@ static void restore_waits_for_the_lock() {
   }
 }
 
+static void inverted_pin_starts_off() {
+  Rig r;
+  r.relay.inverted = true;  // the register starts low, which means "on" here
+  r.setup();
+  CHECK(!r.relay.on_at_setup && !r.relay.on());
+}
+
+static void bl0942_repeats_a_lost_first_write() {
+  for (bool signal : {false, true}) {
+    zero_cross_switch::Bl0942ZxChip chip;
+    chip.set_address(2);
+    for (uint32_t ms = 0; ms < 30000; ms += 10) {
+      chip.service(ms);
+      if (signal && ms == 3500)
+        chip.on_signal_restored();
+    }
+    // unlock + OT_FUNX: once if the signal appears, else three more attempts and then only the regular refresh
+    CHECK(chip.frames == (signal ? 2 : 8));
+    CHECK(chip.last[0] == 0xAA && chip.last[1] == 0x18 && chip.last[2] == 2);
+    for (uint32_t ms = 30000; ms < 70000; ms += 10)
+      chip.service(ms);
+    CHECK(chip.frames == (signal ? 4 : 10));
+  }
+}
+
 int main() {
+  inverted_pin_starts_off();
+  bl0942_repeats_a_lost_first_write();
   synchronised_switch();
   missing_alarm_is_switched_by_the_loop();
   timer_refuses_to_start();

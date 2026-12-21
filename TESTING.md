@@ -22,7 +22,8 @@ Use `logger: level: DEBUG` and read the log live (`esphome logs`). Messages you 
 | `Zero-cross signal locked: 50.01 Hz, edge asymmetry X us` | A lock was gained; X is the measured edge asymmetry |
 | `Zero-cross edges are not half a period apart ...` (WARN) | Asymmetric signal, no lock: use one edge per period |
 | `Zero-cross signal lost: writing OT_FUNX = 2 again (attempt n of 3)` | `chip_type: bl0942` repairs its setup |
-| `Zero-cross signal back after n repair attempt(s)` | The repair worked |
+| `No zero-cross signal yet: writing OT_FUNX = 2 again (attempt n of 3)` | No lock within a second after the first write; it is repeated |
+| `Zero-cross signal there after n repair attempt(s)` | The repair worked |
 | `Hardware timer not available` | Starts as plain switching |
 
 The optional `frequency:` sensor shows the measured mains frequency.
@@ -67,7 +68,7 @@ Provoke it with the "BL0942 pin = CF (OT_FUNX=0)" button of `examples/zx-probe.y
 | Repeat 5 times, switch the relay in between | After every repair the switches are synchronised again |
 | Switch the relay during the gap | Immediate switch, back to synchronised after the repair |
 
-Pass: repaired after the first attempt (`signal back after 1 repair attempt(s)`), at most 3 attempts one second apart.
+Pass: repaired after the first attempt (`signal there after 1 repair attempt(s)`), at most 3 attempts one second apart.
 
 ## Phase 4: One edge per mains period (stock variant)
 

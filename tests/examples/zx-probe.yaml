@@ -1,0 +1,7 @@
+# See shelly-plug-m-gen3.yaml in this folder.
+esphome: {name: example-zx-probe}
+logger:
+esp32: {board: esp32-c3-devkitm-1, framework: {type: esp-idf}}
+uart: {id: bl0942_uart, tx_pin: GPIO7, rx_pin: GPIO6, baud_rate: 9600}
+packages:
+  example: !include ../../examples/zx-probe.yaml

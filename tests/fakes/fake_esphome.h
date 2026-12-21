@@ -1,11 +1,13 @@
 #pragma once
 // Minimal stand-ins for the ESPHome / ESP-IDF parts zero_cross_switch.cpp uses, so tests/switch_check.cpp can run it on a PC.
 // Time only moves when the test says so; the timer alarm is delivered by the test.
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 
 #define IRAM_ATTR
 #define USE_GPIO_HOLD
+#define USE_ZERO_CROSS_BL0942
 #define ESP_LOGE(...) ((void) TAG)
 #define ESP_LOGW(...) ((void) TAG)
 #define ESP_LOGI(...) ((void) TAG)
@@ -100,8 +102,9 @@ struct ISRInternalGPIOPin;
 struct InternalGPIOPin {
   bool inverted{false}, hold{false}, held_at_boot{false};
   bool reg{false}, pad{false};
+  bool on_at_setup{false};
   int writes{0};
-  void setup() {}
+  void setup() { on_at_setup = on(); }
   void digital_write(bool v) {
     reg = v != inverted;
     pad = reg;  // the ESPHome call refreshes the hold
@@ -133,6 +136,17 @@ struct Sensor {
   void publish_state(float) {}
 };
 }  // namespace sensor
+namespace uart {
+struct UARTDevice {
+  int frames{0};
+  uint8_t last[6]{};
+  void write_array(const uint8_t *data, size_t len) {
+    frames++;
+    for (size_t i = 0; i < len && i < sizeof(last); i++)
+      last[i] = data[i];
+  }
+};
+}  // namespace uart
 namespace switch_ {
 template<typename T> struct Opt {
   T v;

@@ -23,12 +23,14 @@ static inline __attribute__((always_inline)) uint32_t now_us() { return static_c
 void ZeroCrossSwitch::setup() {
   // Without a relay_pin this is a zero-cross monitor: it follows the signal (frequency, lock, chip setup) and switches nothing.
   if (this->relay_pin_ != nullptr) {
-    this->relay_pin_->setup();
-    this->relay_isr_pin_ = this->relay_pin_->to_isr();
     bool held = false;
 #ifdef USE_GPIO_HOLD
     held = this->relay_pin_->is_held();  // hold_state: the relay kept its state across the restart, leave it to the restore below
 #endif
+    if (!held)
+      this->relay_pin_->digital_write(false);  // before setup() too: an inverted pin must not start with the relay on
+    this->relay_pin_->setup();
+    this->relay_isr_pin_ = this->relay_pin_->to_isr();
     if (!held)
       this->relay_pin_->digital_write(false);
   }
