@@ -44,8 +44,9 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
   void write_state(bool state) override;
 
   ZxEstimator snapshot_() const;                        // main task: consistent copy of the ISR-updated estimator
-  void apply_now_(bool state);                          // main task: switch immediately
-  void IRAM_ATTR drive_relay_isr_(bool state);          // ISR: switch immediately
+  void apply_now_(bool state);                          // main task: drop any request or armed switch, switch immediately
+  void cancel_armed_();                                 // main task, lock_ held: drop an armed switch
+  bool switch_overdue_();                               // main task: do an armed switch whose timer alarm never came
   static void IRAM_ATTR zx_isr_(ZeroCrossSwitch *self);  // zero-cross edge (typed argument: ESPHome's attach_interrupt template needs it)
   static bool IRAM_ATTR timer_isr_(gptimer_handle_t timer, const gptimer_alarm_event_data_t *event, void *arg);
 
@@ -65,8 +66,7 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
 
   gptimer_handle_t timer_{nullptr};
   bool timer_ok_{false};
-  uint8_t relay_gpio_{0};
-  bool relay_inverted_{false};
+  ISRInternalGPIOPin relay_isr_pin_;  // relay_pin for the ISRs; also handles inverted and hold_state
 
   ZxEstimator *estimator_{nullptr};
   uint32_t restore_sync_timeout_ms_{0};  // 0 = restore ON at once; else wait this long for a lock
@@ -76,10 +76,14 @@ class ZeroCrossSwitch : public switch_::Switch, public Component {
   bool was_locked_{false}; // main task: a lock existed and its loss has not been reported to the chip yet
   bool asym_reported_{false};  // main task: the asymmetry warning was logged for the current episode
 
-  // Shared between main task and ISRs. Single writer per field; see write_state() for the ordering.
+  // Shared between main task and ISRs. lock_ guards the request (pending_, request_*) and the armed switch (armed_*, timer_).
+  // A request is either pending_ or armed_, never both.
+  portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
   volatile bool pending_{false};
   volatile bool request_state_{false};
+  volatile bool armed_{false};  // the timer is running and has not moved the relay yet
   volatile bool armed_state_{false};
+  volatile uint32_t armed_us_{0};
   volatile uint32_t request_ms_{0};
   volatile uint32_t synced_count_{0};
   volatile uint32_t unsynced_count_{0};      // written by the main task only

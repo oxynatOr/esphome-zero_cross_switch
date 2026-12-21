@@ -1,0 +1,8 @@
+# The example is a block to paste: this adds what the full device config provides, so that CI can validate it.
+esphome: {name: example-plug-m}
+logger:
+esp32: {board: esp32-c3-devkitm-1, framework: {type: esp-idf}}
+uart: {id: bl0942_uart, tx_pin: GPIO7, rx_pin: GPIO6, baud_rate: 9600}
+script: [{id: led_show_relay, then: []}]
+packages:
+  example: !include ../../examples/shelly-plug-m-gen3.yaml

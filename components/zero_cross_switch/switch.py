@@ -4,6 +4,7 @@ import esphome.final_validate as fv
 from esphome import pins
 from esphome.components import esp32, sensor, switch, uart
 from esphome.const import (
+    CONF_ADDRESS,
     CONF_ID,
     CONF_INTERNAL,
     CONF_NUMBER,
@@ -14,6 +15,7 @@ from esphome.const import (
     STATE_CLASS_MEASUREMENT,
     UNIT_HERTZ,
 )
+from esphome.core import CORE
 
 DEPENDENCIES = ["esp32"]
 AUTO_LOAD = ["sensor"]
@@ -21,6 +23,7 @@ AUTO_LOAD = ["sensor"]
 CONF_CHIP_TYPE = "chip_type"
 CONF_CHIP_ID = "chip_id"
 CONF_RELAY_PIN = "relay_pin"
+CONF_HOLD_STATE = "hold_state"  # pin option of newer ESPHome versions
 CONF_ZX_PIN = "zx_pin"
 CONF_ZX_EDGE = "zx_edge"
 CONF_ON_TIME_US = "on_time_us"
@@ -76,7 +79,7 @@ BASE_SCHEMA = (
             cv.Optional(CONF_MAX_FREQUENCY, default=65.0): cv.float_range(min=10.0, max=100.0),
             cv.Optional(CONF_EDGES_NEEDED, default=8): cv.int_range(min=3, max=100),
             cv.Optional(CONF_ISR_OFFSET_US, default=0): cv.int_range(min=-2000, max=2000),
-            # restore_mode ON: 0s switches at boot at once. A time keeps the relay off until the zero-cross signal is locked
+            # restore_mode closing the relay: 0s switches at boot at once. A time keeps the relay off until the zero-cross signal is locked
             # (then it switches at a zero crossing) and switches at once if there is no lock within that time. With
             # chip_type: bl0942 the signal appears about 3.2 s after boot, so use more than that (e.g. 6s).
             cv.Optional(CONF_RESTORE_SYNC_TIMEOUT, default="0s"): cv.All(
@@ -101,7 +104,11 @@ _CHIP_SCHEMA = cv.typed_schema(
         # BL0942 (e.g. Shelly Plug M Gen3): its CF/ZX pin carries the zero crossing only after register OT_FUNX = 2 was
         # written over the UART of the bl0942 sensor.
         CHIP_BL0942: BASE_SCHEMA.extend(
-            {cv.GenerateID(CONF_CHIP_ID): cv.declare_id(Bl0942ZxChip)}
+            {
+                cv.GenerateID(CONF_CHIP_ID): cv.declare_id(Bl0942ZxChip),
+                # Same value as "address" of the bl0942 sensor: the chip ignores writes to another address.
+                cv.Optional(CONF_ADDRESS, default=0): cv.int_range(min=0, max=3),
+            }
         ).extend(uart.UART_DEVICE_SCHEMA),
     },
     key=CONF_CHIP_TYPE,
@@ -118,7 +125,7 @@ def _monitor_only(config):
     return config
 
 
-# The relay timer uses the ESP-IDF gptimer driver (IDF 5.x).
+# The relay timer uses the ESP-IDF gptimer driver (IDF 5.x and 6.x).
 CONFIG_SCHEMA = cv.All(cv.only_with_framework("esp-idf"), _CHIP_SCHEMA, _monitor_only)
 
 
@@ -135,8 +142,25 @@ def _check_uart_tx(config):
             )
 
 
+def _check_address(config):
+    # A wrong address fails silently (the pin never shows the zero crossings), so compare it with the sensors on the same bus.
+    if config.get(CONF_CHIP_TYPE) != CHIP_BL0942:
+        return
+    known = {
+        s.get(CONF_ADDRESS, 0)
+        for s in fv.full_config.get().get("sensor", [])
+        if s.get(CONF_PLATFORM) == "bl0942" and s.get(CONF_UART_ID) == config[CONF_UART_ID]
+    }
+    if known and config[CONF_ADDRESS] not in known:
+        raise cv.Invalid(
+            f"address {config[CONF_ADDRESS]} does not match the bl0942 sensor on the same uart "
+            f"(address {', '.join(str(a) for a in sorted(known))})"
+        )
+
+
 def _validate(config):
     _check_uart_tx(config)
+    _check_address(config)
     if config[CONF_MIN_FREQUENCY] >= config[CONF_MAX_FREQUENCY]:
         raise cv.Invalid("min_frequency must be lower than max_frequency")
     if str(config[CONF_ZX_EDGE]) == "ANY" and config[CONF_ZX_EDGES_PER_PERIOD] != 2:
@@ -159,6 +183,13 @@ def _validate(config):
 FINAL_VALIDATE_SCHEMA = cv.Schema(_validate, extra=cv.ALLOW_EXTRA)
 
 
+def _any_relay_holds():
+    return any(
+        c.get(CONF_PLATFORM) == "zero_cross_switch" and c.get(CONF_RELAY_PIN, {}).get(CONF_HOLD_STATE)
+        for c in CORE.config.get("switch", [])
+    )
+
+
 async def to_code(config):
     if hasattr(switch, "new_switch"):
         var = await switch.new_switch(config)
@@ -175,7 +206,10 @@ async def to_code(config):
         # IRAM flag) still waits for the flash operation, so no new switch is armed during it.
         # ESP-IDF 5.5 names the ISR option GPTIMER_ISR_CACHE_SAFE, older 5.x releases GPTIMER_ISR_IRAM_SAFE; unknown names are
         # ignored.
-        if hasattr(esp32, "add_idf_sdkconfig_option"):
+        # Not with hold_state: ESPHome's hold refresh reads a table in flash (GPIO_HOLD_MASK), which would crash while the cache
+        # is disabled. The timer interrupt then waits for the end of the flash operation. The options are global, so one such
+        # relay decides for all.
+        if hasattr(esp32, "add_idf_sdkconfig_option") and not _any_relay_holds():
             esp32.add_idf_sdkconfig_option("CONFIG_GPTIMER_ISR_CACHE_SAFE", True)
             esp32.add_idf_sdkconfig_option("CONFIG_GPTIMER_ISR_IRAM_SAFE", True)
             esp32.add_idf_sdkconfig_option("CONFIG_GPTIMER_CTRL_FUNC_IN_IRAM", True)
@@ -198,6 +232,7 @@ async def to_code(config):
         cg.add_global(cg.RawStatement('#include "esphome/components/zero_cross_switch/bl0942.h"'))
         chip = cg.new_Pvariable(config[CONF_CHIP_ID])
         await uart.register_uart_device(chip, config)
+        cg.add(chip.set_address(config[CONF_ADDRESS]))
         cg.add(var.set_chip(chip))
 
     if CONF_FREQUENCY in config:

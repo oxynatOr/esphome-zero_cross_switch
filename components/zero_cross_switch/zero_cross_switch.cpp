@@ -2,13 +2,12 @@
 
 #include <cmath>
 
+#include "esphome/core/defines.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
 #include "esp_timer.h"
-#include "hal/gpio_ll.h"
-#include "soc/gpio_struct.h"
 
 namespace esphome {
 namespace zero_cross_switch {
@@ -24,10 +23,16 @@ static inline __attribute__((always_inline)) uint32_t now_us() { return static_c
 void ZeroCrossSwitch::setup() {
   // Without a relay_pin this is a zero-cross monitor: it follows the signal (frequency, lock, chip setup) and switches nothing.
   if (this->relay_pin_ != nullptr) {
+    bool held = false;
+#ifdef USE_GPIO_HOLD
+    held = this->relay_pin_->is_held();  // hold_state: the relay kept its state across the restart, leave it to the restore below
+#endif
+    if (!held)
+      this->relay_pin_->digital_write(false);  // before setup() too: an inverted pin must not start with the relay on
     this->relay_pin_->setup();
-    this->relay_gpio_ = this->relay_pin_->get_pin();
-    this->relay_inverted_ = this->relay_pin_->is_inverted();
-    this->relay_pin_->digital_write(false);
+    this->relay_isr_pin_ = this->relay_pin_->to_isr();
+    if (!held)
+      this->relay_pin_->digital_write(false);
   }
 
   // Edge intervals of a real zero-cross signal lie between the half periods of max_frequency and min_frequency.
@@ -60,11 +65,12 @@ void ZeroCrossSwitch::setup() {
 
   // Restore the relay like ESPHome's gpio switch does (restore_mode). No zero-cross lock exists yet, so this switches at once.
   const bool initial_state = this->get_initial_state_with_restore_mode().value_or(false);
-  if (initial_state && this->relay_pin_ != nullptr && this->restore_sync_timeout_ms_ > 0) {
+  const bool closes_relay = initial_state != this->inverted_;  // the level write_state() gets; "inverted" flips it
+  if (closes_relay && this->relay_pin_ != nullptr && this->restore_sync_timeout_ms_ > 0) {
     // restore_sync_timeout: keep the relay off and switch it on at a zero crossing once the signal is locked (see loop()).
+    // Nothing is published meanwhile: publish_state() would save the not yet restored state over the stored one.
     this->restore_pending_ = true;
     this->restore_start_ms_ = millis();
-    this->publish_state(false);
   } else if (initial_state) {
     this->turn_on();
   } else {
@@ -82,62 +88,88 @@ ZxEstimator ZeroCrossSwitch::snapshot_() const {
   return *this->estimator_;
 }
 
-void ZeroCrossSwitch::drive_relay_isr_(bool state) {
-  gpio_ll_set_level(&GPIO, this->relay_gpio_, (state != this->relay_inverted_) ? 1 : 0);
+void ZeroCrossSwitch::cancel_armed_() {
+  if (this->armed_) {
+    gptimer_stop(this->timer_);
+    this->armed_ = false;
+  }
 }
 
 void ZeroCrossSwitch::apply_now_(bool state) {
   if (this->relay_pin_ == nullptr)
     return;  // monitor mode: nothing to switch
-  if (this->timer_ok_)
-    gptimer_stop(this->timer_);  // drop a synchronised switch that may still be in flight
+  portENTER_CRITICAL(&this->lock_);
+  this->pending_ = false;
+  this->cancel_armed_();
   this->relay_pin_->digital_write(state);
+  portEXIT_CRITICAL(&this->lock_);
+}
+
+bool ZeroCrossSwitch::switch_overdue_() {
+  portENTER_CRITICAL(&this->lock_);
+  const bool overdue = this->armed_ && alarm_overdue(now_us(), this->armed_us_, this->last_delay_us_);
+  if (overdue) {
+    this->cancel_armed_();
+    this->relay_pin_->digital_write(this->armed_state_);
+  }
+  portEXIT_CRITICAL(&this->lock_);
+  return overdue;
 }
 
 // Zero-cross edge (IRAM_ATTR is set on the declaration in the header). Every call stands for ONE zero crossing of the mains voltage.
 void ZeroCrossSwitch::zx_isr_(ZeroCrossSwitch *self) {
   const uint32_t now = now_us();
-  self->estimator_->on_edge(now);
-  if (!self->pending_)
+  const bool accepted = self->estimator_->on_edge(now);
+  if (!accepted || !self->pending_)  // a glitch is no reference edge: the request waits for the next real one
     return;
-  self->pending_ = false;  // cleared BEFORE reading the request: a newer request sets it again
-  const bool state = self->request_state_;
+  portENTER_CRITICAL_ISR(&self->lock_);
+  if (self->pending_) {
+    self->pending_ = false;
+    const bool state = self->request_state_;
 
-  const bool locked = self->timer_ok_ && self->estimator_->locked(now);
-  uint32_t delay = 0;
-  if (locked) {
-    const uint32_t relay_time = state ? self->on_time_us_ : self->off_time_us_;
-    const uint32_t hp = self->estimator_->half_period_us();
-    delay = corrected_delay_us(start_delay_us(relay_time, hp), self->isr_offset_us_, hp);
+    uint32_t delay = 0;
+    if (self->timer_ok_ && self->estimator_->locked(now)) {
+      const uint32_t relay_time = state ? self->on_time_us_ : self->off_time_us_;
+      const uint32_t hp = self->estimator_->half_period_us();
+      delay = corrected_delay_us(start_delay_us(relay_time, hp), self->isr_offset_us_, hp);
+    }
+    if (delay != 0) {
+      // The delay counts from the edge, but the timer starts a few us later: take the time spent here off the delay.
+      const uint32_t start = now_us();
+      const uint32_t spent = start - now;
+      if (delay > spent + 1)
+        delay -= spent;
+
+      gptimer_alarm_config_t alarm{};
+      alarm.alarm_count = delay;
+      alarm.reload_count = 0;
+      alarm.flags.auto_reload_on_alarm = false;
+      self->armed_state_ = state;
+      self->armed_us_ = start;
+      self->last_delay_us_ = delay;
+      // The timer is stopped here: whoever clears armed_ stops it, and a request is only pending while nothing is armed.
+      self->armed_ = gptimer_set_raw_count(self->timer_, 0) == ESP_OK &&
+                     gptimer_set_alarm_action(self->timer_, &alarm) == ESP_OK && gptimer_start(self->timer_) == ESP_OK;
+    }
+    if (!self->armed_) {  // no lock or the timer refused: switch now
+      self->relay_isr_pin_.digital_write(state);
+      self->isr_unsynced_count_ = self->isr_unsynced_count_ + 1;
+    }
   }
-  if (delay == 0) {
-    self->drive_relay_isr_(state);
-    self->isr_unsynced_count_ = self->isr_unsynced_count_ + 1;
-    return;
-  }
-
-  // The delay counts from the edge, but the timer starts a few us later: take the time spent here off the delay.
-  const uint32_t spent = now_us() - now;
-  if (delay > spent + 1)
-    delay -= spent;
-
-  self->armed_state_ = state;
-  self->last_delay_us_ = delay;
-  gptimer_stop(self->timer_);
-  gptimer_set_raw_count(self->timer_, 0);
-  gptimer_alarm_config_t alarm{};
-  alarm.alarm_count = delay;
-  alarm.reload_count = 0;
-  alarm.flags.auto_reload_on_alarm = false;
-  gptimer_set_alarm_action(self->timer_, &alarm);
-  gptimer_start(self->timer_);
+  portEXIT_CRITICAL_ISR(&self->lock_);
 }
 
 bool ZeroCrossSwitch::timer_isr_(gptimer_handle_t timer, const gptimer_alarm_event_data_t *event, void *arg) {
   auto *self = static_cast<ZeroCrossSwitch *>(arg);
-  self->drive_relay_isr_(self->armed_state_);
-  self->synced_count_ = self->synced_count_ + 1;
-  gptimer_stop(timer);
+  portENTER_CRITICAL_ISR(&self->lock_);
+  // Skip an alarm of a switch that was cancelled or replaced while this interrupt was already on its way.
+  if (self->armed_ && !alarm_too_early(now_us(), self->armed_us_, self->last_delay_us_)) {
+    self->relay_isr_pin_.digital_write(self->armed_state_);
+    gptimer_stop(timer);
+    self->armed_ = false;
+    self->synced_count_ = self->synced_count_ + 1;
+  }
+  portEXIT_CRITICAL_ISR(&self->lock_);
   return false;  // no higher-priority task was woken
 }
 
@@ -154,13 +186,15 @@ void ZeroCrossSwitch::write_state(bool state) {
   }
   if (locked) {
     // Synchronised: hand the request to the next zero-cross edge. The newest request wins, so drop a switch that is already
-    // armed (it could otherwise move the relay to the old state first). Order matters: state first, then the flag.
-    gptimer_stop(this->timer_);
+    // armed (it could otherwise move the relay to the old state first).
+    const uint32_t ms = millis();
+    portENTER_CRITICAL(&this->lock_);
+    this->cancel_armed_();
     this->request_state_ = state;
-    this->request_ms_ = millis();
+    this->request_ms_ = ms;
     this->pending_ = true;
+    portEXIT_CRITICAL(&this->lock_);
   } else {
-    this->pending_ = false;
     this->apply_now_(state);
     if (this->booted_) {
       this->unsynced_count_ = this->unsynced_count_ + 1;
@@ -180,9 +214,9 @@ void ZeroCrossSwitch::loop() {
     const bool locked_now = est.locked(t_us);
     if (locked_now || static_cast<int32_t>(ms - this->restore_start_ms_) >= static_cast<int32_t>(this->restore_sync_timeout_ms_)) {
       if (locked_now) {
-        ESP_LOGI(TAG, "Restoring the relay state ON at a zero crossing");
+        ESP_LOGI(TAG, "Restoring the relay state at a zero crossing");
       } else {
-        ESP_LOGW(TAG, "No zero-cross lock within %u ms: restoring the relay state ON immediately",
+        ESP_LOGW(TAG, "No zero-cross lock within %u ms: restoring the relay state immediately",
                  (unsigned) this->restore_sync_timeout_ms_);
       }
       this->write_state(true);  // clears restore_pending_
@@ -213,9 +247,12 @@ void ZeroCrossSwitch::loop() {
              (unsigned) est.asymmetry_us(), (unsigned) this->max_asymmetry_us_);
     this->asym_reported_ = true;
   }
+  if (this->switch_overdue_()) {
+    this->unsynced_count_ = this->unsynced_count_ + 1;
+    ESP_LOGW(TAG, "The hardware timer did not fire: switched immediately");
+  }
   // Signed difference: a request made after "ms" was read must not look 49 days old.
   if (this->pending_ && static_cast<int32_t>(ms - this->request_ms_) > static_cast<int32_t>(REQUEST_TIMEOUT_MS)) {
-    this->pending_ = false;
     this->apply_now_(this->request_state_);
     this->unsynced_count_ = this->unsynced_count_ + 1;
     ESP_LOGW(TAG, "No zero-cross edge within %u ms: switched immediately", (unsigned) REQUEST_TIMEOUT_MS);
@@ -266,7 +303,7 @@ void ZeroCrossSwitch::dump_config() {
     ESP_LOGCONFIG(TAG, "  Chip: none (zero-cross signal is provided by the hardware)");
   }
   if (this->relay_pin_ != nullptr && this->restore_sync_timeout_ms_ > 0)
-    ESP_LOGCONFIG(TAG, "  Restore ON waits up to %u ms for the zero-cross lock", (unsigned) this->restore_sync_timeout_ms_);
+    ESP_LOGCONFIG(TAG, "  Restore that closes the relay waits up to %u ms for the zero-cross lock", (unsigned) this->restore_sync_timeout_ms_);
   if (this->relay_pin_ != nullptr)
     ESP_LOGCONFIG(TAG, "  Hardware timer: %s", this->timer_ok_ ? "ok" : "NOT available (immediate switching)");
   LOG_SENSOR("  ", "Frequency", this->frequency_sensor_);

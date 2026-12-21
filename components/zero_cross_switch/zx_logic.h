@@ -32,6 +32,20 @@ ZERO_CROSS_INLINE constexpr uint32_t corrected_delay_us(uint32_t start_delay, in
   return static_cast<uint32_t>(d);
 }
 
+// Tolerance when an alarm is compared with the time it was armed (the timer starts a few us after that moment).
+constexpr uint32_t ALARM_SLACK_US = 20;
+// An armed switch whose alarm did not come this long after its time is switched by the main task instead.
+constexpr uint32_t ALARM_OVERDUE_US = 5000;
+
+// True if an alarm comes too early to belong to the switch armed at armed_us: it is left over from one that was replaced.
+ZERO_CROSS_INLINE constexpr bool alarm_too_early(uint32_t now_us, uint32_t armed_us, uint32_t delay_us) {
+  return (now_us - armed_us) + ALARM_SLACK_US < delay_us;  // unsigned: correct across the 32-bit wrap
+}
+// True if the alarm of the switch armed at armed_us should have come long ago.
+ZERO_CROSS_INLINE constexpr bool alarm_overdue(uint32_t now_us, uint32_t armed_us, uint32_t delay_us) {
+  return (now_us - armed_us) > delay_us + ALARM_OVERDUE_US;
+}
+
 // Half period in microseconds for a mains frequency given in millihertz (50000 -> 10000 us).
 ZERO_CROSS_INLINE constexpr uint32_t half_period_us_from_mhz(uint32_t frequency_mhz) {
   return frequency_mhz == 0 ? 0 : static_cast<uint32_t>(500000000ULL / frequency_mhz);
@@ -61,19 +75,20 @@ class ZxEstimator {
         max_age_(max_age_us * (edges_per_period == 1 ? 2 : 1)),
         max_asym_(edges_per_period == 1 ? NO_ASYMMETRY_CHECK : max_asymmetry_us) {}
 
-  ZERO_CROSS_INLINE constexpr void on_edge(uint32_t now_us) {
+  // Returns false if the edge was ignored as a glitch: a switch must not be timed from it.
+  ZERO_CROSS_INLINE constexpr bool on_edge(uint32_t now_us) {
     if (have_last_) {
       const uint32_t dt = now_us - last_;  // unsigned: correct across the 32-bit wrap (every ~71 minutes)
       if (dt < min_hp_ * scale_ && valid_ >= need_) {
         // Glitch while locked: too close to the last edge to be the next zero crossing. Ignore it and keep the old reference
         // edge, so the real next edge is measured against it and the lock survives a single spurious pulse.
-        return;
+        return false;
       }
       if (dt >= min_hp_ * scale_ && dt <= max_hp_ * scale_) {
-        const uint32_t sample = dt / scale_;  // half period
-        hp_ = valid_ == 0 ? sample : static_cast<uint32_t>((static_cast<uint64_t>(hp_) * 7 + sample) / 8);
+        const uint32_t sample = (dt << FRAC_BITS) / scale_;  // half period
+        hp_ = valid_ == 0 ? sample : average(hp_, sample);
         uint32_t &alt = parity_ ? hp_b_ : hp_a_;
-        alt = alt == 0 ? sample : static_cast<uint32_t>((static_cast<uint64_t>(alt) * 7 + sample) / 8);
+        alt = alt == 0 ? sample : average(alt, sample);
         parity_ = !parity_;
         if (valid_ < 255)
           valid_++;
@@ -86,11 +101,12 @@ class ZxEstimator {
     }
     last_ = now_us;
     have_last_ = true;
+    return true;
   }
 
   // Difference between the two kinds of interval (0 until both were seen).
   ZERO_CROSS_INLINE constexpr uint32_t asymmetry_us() const {
-    return (hp_a_ == 0 || hp_b_ == 0) ? 0 : (hp_a_ > hp_b_ ? hp_a_ - hp_b_ : hp_b_ - hp_a_);
+    return (hp_a_ == 0 || hp_b_ == 0) ? 0 : to_us(hp_a_ > hp_b_ ? hp_a_ - hp_b_ : hp_b_ - hp_a_);
   }
   // Enough plausible edges, but the edges are not half a period apart.
   ZERO_CROSS_INLINE constexpr bool asymmetric() const {
@@ -108,23 +124,29 @@ class ZxEstimator {
     const int32_t d = static_cast<int32_t>(now_us - last_);
     return d < 0 ? 0 : static_cast<uint32_t>(d);
   }
-  ZERO_CROSS_INLINE constexpr uint32_t half_period_us() const { return hp_; }
+  ZERO_CROSS_INLINE constexpr uint32_t half_period_us() const { return to_us(hp_); }
   ZERO_CROSS_INLINE constexpr uint8_t valid_edges() const { return valid_; }
   ZERO_CROSS_INLINE constexpr uint32_t last_edge_us() const { return last_; }
 
   // Mains frequency in millihertz (0 if unknown).
   ZERO_CROSS_INLINE constexpr uint32_t frequency_mhz() const {
-    return hp_ == 0 ? 0 : static_cast<uint32_t>(500000000ULL / hp_);
+    return hp_ == 0 ? 0 : static_cast<uint32_t>(((500000000ULL << FRAC_BITS) + hp_ / 2) / hp_);
   }
 
  private:
+  // The averages keep fractions of a microsecond. In whole microseconds the division always rounded down, which made the
+  // frequency read about 0.02 Hz too high. The largest value (10 Hz, 100 ms interval) times 8 still fits in 32 bits.
+  static constexpr uint32_t FRAC_BITS = 8;
+  ZERO_CROSS_INLINE static constexpr uint32_t average(uint32_t old, uint32_t sample) { return (old * 7 + sample + 4) / 8; }
+  ZERO_CROSS_INLINE static constexpr uint32_t to_us(uint32_t v) { return (v + (1u << (FRAC_BITS - 1))) >> FRAC_BITS; }
+
   uint32_t min_hp_, max_hp_;
   uint8_t need_;
   uint32_t scale_;
   uint32_t max_age_;
   uint32_t max_asym_;
   uint32_t last_{0};
-  uint32_t hp_{0};
+  uint32_t hp_{0};    // half period, in 1/256 us like hp_a_ and hp_b_
   uint32_t hp_a_{0};  // average of every second interval ...
   uint32_t hp_b_{0};  // ... and of the others
   bool parity_{false};

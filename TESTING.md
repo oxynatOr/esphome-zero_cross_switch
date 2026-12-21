@@ -17,11 +17,13 @@ Use `logger: level: DEBUG` and read the log live (`esphome logs`). Messages you 
 | `Switches so far: N synchronised, M immediate; last delay X us; zero-cross locked` | Printed every 5 s, only when a counter changed |
 | `Switched immediately: no usable zero-cross signal` (DEBUG) | The request found no lock and switched at once |
 | `No zero-cross edge within 60 ms: switched immediately` (WARN) | A synchronised request got no edge in time |
+| `The hardware timer did not fire: switched immediately` (WARN) | The timer alarm of a synchronised switch never came; should not happen, please report it |
 | `Zero-cross signal lost` (WARN) | A lock existed and the edges stopped |
 | `Zero-cross signal locked: 50.01 Hz, edge asymmetry X us` | A lock was gained; X is the measured edge asymmetry |
 | `Zero-cross edges are not half a period apart ...` (WARN) | Asymmetric signal, no lock: use one edge per period |
 | `Zero-cross signal lost: writing OT_FUNX = 2 again (attempt n of 3)` | `chip_type: bl0942` repairs its setup |
-| `Zero-cross signal back after n repair attempt(s)` | The repair worked |
+| `No zero-cross signal yet: writing OT_FUNX = 2 again (attempt n of 3)` | No lock within a second after the first write; it is repeated |
+| `Zero-cross signal there after n repair attempt(s)` | The repair worked |
 | `Hardware timer not available` | Starts as plain switching |
 
 The optional `frequency:` sensor shows the measured mains frequency.
@@ -50,6 +52,7 @@ Pass: every switch is synchronised and the delays match. This is the result the 
 | `zx_edge: FALLING` with `zx_edges_per_period: 2` (wrong combination) | Never locks, `Switched immediately`, relay still works |
 | `chip_type: none` on a device whose pin stays on its CF pulse (no zero-cross signal) | Never locks, immediate switching, relay still works |
 | Toggle the relay 20 times in quick succession | The last command wins; the final state is the last request |
+| `hold_state: true` on `relay_pin`, 10 x on / off, then a restart with the relay on | The relay really moves on every synchronised switch and stays on during the restart |
 | `zx_edge: ANY` with `zx_edges_per_period: 1` | `esphome config` refuses ("must be 2") |
 
 Pass: the relay always switches; a wrong setup ends in plain switching, never in a stuck relay.
@@ -65,7 +68,7 @@ Provoke it with the "BL0942 pin = CF (OT_FUNX=0)" button of `examples/zx-probe.y
 | Repeat 5 times, switch the relay in between | After every repair the switches are synchronised again |
 | Switch the relay during the gap | Immediate switch, back to synchronised after the repair |
 
-Pass: repaired after the first attempt (`signal back after 1 repair attempt(s)`), at most 3 attempts one second apart.
+Pass: repaired after the first attempt (`signal there after 1 repair attempt(s)`), at most 3 attempts one second apart.
 
 ## Phase 4: One edge per mains period (stock variant)
 

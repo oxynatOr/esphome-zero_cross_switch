@@ -16,16 +16,19 @@ namespace zero_cross_switch {
 // then the register; repeated regularly in case the chip was reset.
 class Bl0942ZxChip : public ZxChip, public uart::UARTDevice {
  public:
+  void set_address(uint8_t address) { address_ = address; }
   void service(uint32_t ms) override;
   void on_signal_lost(uint32_t ms) override;
   void on_signal_restored() override;
   void dump_config() override;
 
  protected:
+  uint8_t address_{0};
   uint8_t phase_{0};  // 0 = idle, 1 = unlock sent, waiting to send OT_FUNX
   uint32_t sent_ms_{0};
   bool ever_sent_{false};
-  uint8_t repairs_left_{0};  // forced OT_FUNX rewrites still to do after a signal loss
+  bool was_locked_{false};   // the signal was locked at least once
+  uint8_t repairs_left_{0};  // forced OT_FUNX rewrites still to do: no signal after the first write, or signal lost
 };
 
 }  // namespace zero_cross_switch

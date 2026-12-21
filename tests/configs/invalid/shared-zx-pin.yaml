@@ -1,0 +1,12 @@
+# expect: only one relay per zero-cross pin is supported
+esphome: {name: zcs-invalid}
+external_components:
+  - source: {type: local, path: ../../../components}
+    components: [zero_cross_switch]
+logger:
+esp32:
+  board: esp32-c3-devkitm-1
+  framework: {type: esp-idf, version: "${idf_version}"}
+switch:
+  - {platform: zero_cross_switch, name: Relay 1, relay_pin: GPIO0, zx_pin: {number: GPIO3, allow_other_uses: true}, zx_edge: ANY}
+  - {platform: zero_cross_switch, name: Relay 2, relay_pin: GPIO1, zx_pin: {number: GPIO3, allow_other_uses: true}, zx_edge: ANY}
